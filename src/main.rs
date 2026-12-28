@@ -1,0 +1,202 @@
+//! Passwords — native macOS-style iCloud Keychain & 2FA desktop app for Linux.
+
+mod daemon;
+mod model;
+mod state;
+mod ui;
+
+use std::time::Duration;
+
+use cupertino_kit::{Appearance, theme};
+use rune::{App, AppSpec, Key, KeyEvent, Titlebar, Tx, WindowPlacement};
+
+use model::Category;
+use state::{PasswordsApp, SavedPrefs, Screen};
+
+const DESKTOP_ID: &str = "com.djdeveloperr.Passwords";
+
+fn main() {
+    rune::set_app_id(DESKTOP_ID);
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+
+    let headless = rune::is_headless();
+    let extra = rune::extra_args();
+    let mock = extra.iter().any(|a| a == "--mock") || (headless && !extra.iter().any(|a| a == "--real"));
+    let force_onboarding = extra.iter().any(|a| a == "--onboarding");
+    let start_codes = extra.iter().any(|a| a == "--codes");
+    let start_light = extra.iter().any(|a| a == "--light");
+
+    let mut prefs = if headless {
+        SavedPrefs {
+            appearance: if start_light {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            },
+            ..SavedPrefs::default()
+        }
+    } else {
+        SavedPrefs::load()
+    };
+    if start_light {
+        prefs.appearance = Appearance::Light;
+    }
+
+    let placement = if headless {
+        None
+    } else {
+        prefs.window.map(|(x, y, w, h, maximized)| WindowPlacement {
+            position: (x, y),
+            content_position: (x, y),
+            content_size: (w, h),
+            maximized,
+            ..Default::default()
+        })
+    };
+
+    let initial_scheme = prefs.appearance.to_color_scheme();
+
+    let spec = AppSpec {
+        families: (theme::DEFAULT_SANS, theme::DEFAULT_MONO),
+        min_size: Some((720.0, 480.0)),
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        ..AppSpec::without_init("Passwords", (1180.0, 740.0), ui::view)
+    };
+
+    let mut app = App::new(spec)
+        .transparent(true)
+        .titlebar(Titlebar::new(44.0).controls(true))
+        .color_scheme(initial_scheme)
+        .on_placement(on_placement);
+
+    if let Some(p) = placement {
+        app = app.window_placement(p);
+    }
+
+    app.init(move || {
+        let mut s = PasswordsApp::new(mock, prefs, force_onboarding);
+        if start_codes {
+            s.select_category(Category::Codes);
+        }
+        s
+    })
+    .run();
+}
+
+fn setup(s: &mut PasswordsApp, waker: rune::Waker) {
+    s.set_waker(waker);
+    s.boot();
+}
+
+fn poll(s: &mut PasswordsApp, _t: f64, tx: &mut Tx) -> bool {
+    // Sync Hyprland libglass SHM region cleanly with current screen & window dimensions.
+    let is_light = s.prefs.appearance == Appearance::Light;
+    let (w, h) = s.window_size;
+    match s.screen {
+        Screen::Vault => {
+            if s.sidebar_open && w >= 780.0 {
+                let sb_w = (w * 0.22).clamp(228.0, ui::sidebar::SIDEBAR_W);
+                s.glass.sync_sidebar(w, h, sb_w, is_light);
+            } else {
+                s.glass.clear();
+            }
+        }
+        Screen::Onboarding | Screen::Locked | Screen::Loading | Screen::DaemonError(_) => {
+            s.glass.sync_full_window(w, h, is_light);
+        }
+    }
+
+    s.poll(tx)
+}
+
+fn on_placement(s: &mut PasswordsApp, p: WindowPlacement, tx: &mut Tx) -> bool {
+    s.window_size = (p.content_size.0 as f32, p.content_size.1 as f32);
+    if p.minimized || p.full_screen {
+        return false;
+    }
+    let frame = Some((
+        p.content_position.0,
+        p.content_position.1,
+        p.content_size.0,
+        p.content_size.1,
+        p.maximized,
+    ));
+    if s.prefs.window != frame {
+        s.prefs.window = frame;
+        s.prefs_dirty = true;
+        tx.wake_after(Duration::from_millis(500));
+    }
+    false
+}
+
+fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.is_command('f') {
+        if s.screen == Screen::Vault {
+            tx.focus("list-search-input", true);
+            return true;
+        }
+    }
+    if e.is_command('r') && s.screen == Screen::Vault {
+        s.trigger_sync();
+        return true;
+    }
+    if e.is_command('l') && s.screen == Screen::Vault {
+        s.trigger_lock();
+        return true;
+    }
+    if e.is_command(',') && s.screen == Screen::Vault {
+        s.settings_open = !s.settings_open;
+        s.confirm_signout = false;
+        return true;
+    }
+
+    if matches!(e.key, Key::Escape) {
+        if s.settings_open {
+            s.settings_open = false;
+            s.confirm_signout = false;
+            return true;
+        }
+        if !s.search.text.is_empty() {
+            s.search.clear();
+            s.ensure_valid_selection();
+            return true;
+        }
+    }
+
+    if tx.text_focused() {
+        return false;
+    }
+
+    if s.screen == Screen::Vault {
+        if matches!(&e.key, Key::Text(t) if t == "/") {
+            tx.focus("list-search-input", true);
+            return true;
+        }
+        if matches!(e.key, Key::Down) {
+            s.step_selection(1);
+            return true;
+        }
+        if matches!(e.key, Key::Up) {
+            s.step_selection(-1);
+            return true;
+        }
+        if e.is_command('c') {
+            if let Some((_, cred)) = s.selected_credential() {
+                if e.mods.shift && cred.has_totp && !cred.verification_code.is_empty() {
+                    let code = cred.verification_code.clone();
+                    s.copy_secret_with_toast(&code, "Verification Code", tx);
+                    return true;
+                }
+                if !cred.password.is_empty() {
+                    let pw = cred.password.clone();
+                    s.copy_secret_with_toast(&pw, "Password", tx);
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
