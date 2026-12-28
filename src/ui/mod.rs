@@ -18,7 +18,26 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
     t.reduced_motion = cx.is_reduced_motion();
     cx.focus_ring(2.0, 2.0, t.accent.alpha(0.55));
 
-    let (w, _h) = cx.window_size();
+    let (w, h) = cx.window_size();
+    let is_light = !dark;
+    if !glass_live {
+        s.glass.clear();
+    } else {
+        match &s.screen {
+            Screen::Vault => {
+                if s.sidebar_open && w >= 780.0 {
+                    let sb_w = (w * 0.22).clamp(228.0, sidebar::SIDEBAR_W);
+                    s.glass.sync_sidebar(w, h, sb_w, is_light);
+                } else {
+                    s.glass.clear();
+                }
+            }
+            Screen::Onboarding | Screen::Locked | Screen::Loading | Screen::DaemonError(_) => {
+                s.glass.sync_full_window(w, h, is_light);
+            }
+        }
+    }
+
     let root_bg = if t.glass.solid {
         t.bg
     } else {

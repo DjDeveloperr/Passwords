@@ -151,8 +151,7 @@ pub struct PasswordsApp {
     pub toast: Option<Toast>,
     pub active_secret_copy: Option<SecretCopy>,
 
-    // Window & compositor
-    pub window_size: (f32, f32),
+    // Compositor & redraw state
     pub glass: LibGlassBridge,
     pub dirty: bool,
 
@@ -204,7 +203,6 @@ impl PasswordsApp {
             now_unix,
             toast: None,
             active_secret_copy: None,
-            window_size: (1240.0, 780.0),
             glass: LibGlassBridge::open(1),
             dirty: true,
             tx_bg,

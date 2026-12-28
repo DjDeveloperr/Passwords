@@ -91,28 +91,10 @@ fn setup(s: &mut PasswordsApp, waker: rune::Waker) {
 }
 
 fn poll(s: &mut PasswordsApp, _t: f64, tx: &mut Tx) -> bool {
-    // Sync Hyprland libglass SHM region cleanly with current screen & window dimensions.
-    let is_light = s.prefs.appearance == Appearance::Light;
-    let (w, h) = s.window_size;
-    match s.screen {
-        Screen::Vault => {
-            if s.sidebar_open && w >= 780.0 {
-                let sb_w = (w * 0.22).clamp(228.0, ui::sidebar::SIDEBAR_W);
-                s.glass.sync_sidebar(w, h, sb_w, is_light);
-            } else {
-                s.glass.clear();
-            }
-        }
-        Screen::Onboarding | Screen::Locked | Screen::Loading | Screen::DaemonError(_) => {
-            s.glass.sync_full_window(w, h, is_light);
-        }
-    }
-
     s.poll(tx)
 }
 
 fn on_placement(s: &mut PasswordsApp, p: WindowPlacement, tx: &mut Tx) -> bool {
-    s.window_size = (p.content_size.0 as f32, p.content_size.1 as f32);
     if p.minimized || p.full_screen {
         return false;
     }
