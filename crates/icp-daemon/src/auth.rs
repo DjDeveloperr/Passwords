@@ -20,19 +20,13 @@ pub fn authenticate_user(reason: &str) -> Result<(), String> {
     // Prefer polkit (`pkexec`) for native desktop auth prompt (TouchID/fingerprint/PAM).
     if command_exists("pkexec") {
         let user = current_username();
-        let mut args = vec!["--disable-internal-agent"];
-        // Only disable internal agent if a graphical polkit agent is likely running;
-        // actually letting pkexec use the desktop agent (default) gives the cleanest native prompt.
-        args.clear();
+        let mut args = Vec::new();
         if !user.is_empty() {
             args.push("--user");
             args.push(&user);
         }
         args.push("/usr/bin/true");
-        if run_with_timeout("pkexec", &args).is_ok() {
-            return Ok(());
-        }
-        return Err("Authentication cancelled or denied".into());
+        return run_with_timeout("pkexec", &args);
     }
 
     Err("No OS authentication helper available (set ICP_AUTH_HELPER or install polkit)".into())
@@ -70,7 +64,7 @@ fn run_with_timeout(program: &str, args: &[&str]) -> Result<(), String> {
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to launch {program}: {e}"))?;
 
@@ -78,11 +72,24 @@ fn run_with_timeout(program: &str, args: &[&str]) -> Result<(), String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err("Authentication cancelled or denied".into())
-                };
+                if status.success() {
+                    return Ok(());
+                }
+                let mut err_buf = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut stderr, &mut err_buf);
+                }
+                let detail = err_buf.trim();
+                if !detail.is_empty() {
+                    tracing::warn!(%program, ?status, stderr = %detail, "OS auth helper failed");
+                    if detail.contains("setuid root")
+                        || detail.contains("effective uid is not 0")
+                        || detail.contains("No authentication agent")
+                    {
+                        return Err(format!("Authentication unavailable: {detail}"));
+                    }
+                }
+                return Err("Authentication cancelled or denied".into());
             }
             Ok(None) => {
                 if Instant::now() >= deadline {

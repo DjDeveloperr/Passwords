@@ -10,7 +10,7 @@ Environment=ICP_ANISETTE_URL=http://127.0.0.1:6970
 Restart=on-failure
 RestartSec=5
 UMask=0077
-NoNewPrivileges=yes
+# Do not set NoNewPrivileges=yes: pkexec requires setuid-root for Polkit / Touch ID unlock prompts.
 PrivateTmp=yes
 
 [Install]

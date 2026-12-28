@@ -6,7 +6,7 @@ use cupertino_kit::{
     labeled_secret_field, labeled_text_field, modal_sheet, pill_badge, pin_fill, secondary_btn,
     spacer, switch_control, theme,
 };
-use rune::{Color, Cursor, El, Tx, col, el, row};
+use rune::{Align, Color, Cursor, El, Tx, col, el, row};
 
 use crate::state::{OnboardingStep, PasswordsApp};
 
@@ -343,15 +343,18 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
                 .child(ic(&icons::LOCK, 26.0, t.text)),
         )
         .child(label("Passwords is Locked", theme::PAGE_TITLE, t.text))
-        .child(label_wrap(
-            if s.status.account.is_empty() {
-                "Authenticate to view your saved passwords and verification codes."
-            } else {
-                s.status.account.as_str()
-            },
-            theme::SUBHEAD,
-            t.text2,
-        ))
+        .child(
+            label_wrap(
+                if s.status.account.is_empty() {
+                    "Authenticate to view your saved passwords and verification codes."
+                } else {
+                    s.status.account.as_str()
+                },
+                theme::SUBHEAD,
+                t.text2,
+            )
+            .align(Align::Center),
+        )
         .child(
             el().pt(4.0).child(
                 accent_btn(
@@ -370,7 +373,7 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
         );
 
     if let Some(err) = &s.unlock_error {
-        inner = inner.child(label_wrap(err.as_str(), theme::SMALL, t.red));
+        inner = inner.child(label_wrap(err.as_str(), theme::SMALL, t.red).align(Align::Center));
     }
 
     let bg = if t.glass.solid {
@@ -434,7 +437,7 @@ pub fn daemon_error_view(err: &str, t: Theme) -> El {
                 .child(ic(&icons::ALERT, 24.0, t.red)),
         )
         .child(label("Keychain Daemon Unavailable", theme::TITLE2, t.text))
-        .child(label_wrap(err, theme::BODY, t.text2))
+        .child(label_wrap(err, theme::BODY, t.text2).align(Align::Center))
         .child(
             row()
                 .pt(6.0)
