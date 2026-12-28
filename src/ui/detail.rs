@@ -2,14 +2,16 @@
 //! Clean, restrained, click-to-copy fields, zero visual clutter.
 
 use cupertino_kit::{
-    Theme, countdown_ring, empty_state, flex_col, ic, icon_btn, icons, inset_divider, label,
-    label_trunc, label_wrap, monogram_avatar, pill_badge, spacer, theme,
+    Theme, countdown_ring, destructive_btn, empty_state, flex_col, ic, icon_btn, icons,
+    inset_divider, label, label_trunc, label_wrap, monogram_avatar, pill_badge, secondary_btn,
+    spacer, theme,
 };
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row};
 
 use crate::daemon;
 use crate::model::{SelectedItem, Strength, clean_domain, format_relative_ts, format_totp_code};
 use crate::state::PasswordsApp;
+use crate::ui::editor::{PENCIL, PLUS, TRASH};
 
 pub fn view(s: &PasswordsApp, t: Theme) -> El {
     // Authentic Apple Passwords detail canvas: subtle depth so grouped cards read effortlessly.
@@ -44,6 +46,17 @@ pub fn view(s: &PasswordsApp, t: Theme) -> El {
         .justify_end()
         .gap(4.0)
         .window_drag()
+        .child(
+            icon_btn(
+                "tb-add",
+                &PLUS,
+                15.0,
+                t.text2,
+                "New Password (Ctrl+N)",
+                t,
+            )
+            .on_press(|s: &mut PasswordsApp| s.open_new_password_sheet()),
+        )
         .child(
             icon_btn(
                 "tb-sync",
@@ -163,8 +176,14 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
                 .child(label_trunc(&title, theme::PAGE_TITLE, t.text))
                 .child(label_trunc(modified_str, theme::SMALL, t.text3)),
         );
+    let editable = !cred.record_uuid.is_empty() && cred.group.trim().is_empty();
     if !cred.group.trim().is_empty() {
         hero = hero.child(pill_badge(cred.group.trim(), t.accent_text, 0.14));
+    } else if editable {
+        hero = hero.child(
+            secondary_btn("det-edit", Some(&PENCIL), "Edit", t)
+                .on_press(move |s: &mut PasswordsApp| s.open_edit_password_sheet(idx)),
+        );
     }
 
     // Primary Credentials Card (User Name, Password, Verification Code)
@@ -474,6 +493,19 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         stack = stack.child(apple_card("det-card-meta", meta_rows, t));
     }
 
+    if editable {
+        stack = stack.child(
+            row()
+                .w_full()
+                .pt(2.0)
+                .justify_end()
+                .child(
+                    destructive_btn("det-delete-pw", Some(&TRASH), "Delete Password", t)
+                        .on_press(move |s: &mut PasswordsApp| s.ask_delete_password(idx)),
+                ),
+        );
+    }
+
     stack
 }
 
@@ -561,7 +593,9 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         ));
     }
 
-    col()
+    let deletable = !pk.record_uuid.is_empty() && pk.group.trim().is_empty();
+
+    let mut stack = col()
         .key(format!("det-scroll-pk-{idx}"))
         .w_full()
         .grow(1.0)
@@ -575,7 +609,22 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
             stick_bottom: false,
         })
         .child(hero)
-        .child(apple_card("pk-card", rows, t))
+        .child(apple_card("pk-card", rows, t));
+
+    if deletable {
+        stack = stack.child(
+            row()
+                .w_full()
+                .pt(2.0)
+                .justify_end()
+                .child(
+                    destructive_btn("det-delete-pk", Some(&TRASH), "Delete Passkey", t)
+                        .on_press(move |s: &mut PasswordsApp| s.ask_delete_passkey(idx)),
+                ),
+        );
+    }
+
+    stack
 }
 
 fn wifi_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {

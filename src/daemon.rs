@@ -347,6 +347,116 @@ pub fn logout() -> Result<DaemonStatus, String> {
     serde_json::from_value(val).map_err(|e| format!("logout decode error: {e}"))
 }
 
+#[derive(Deserialize)]
+struct PasswordWriteResponse {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    credential: Option<CredentialItem>,
+}
+
+pub fn create_password(
+    domain: &str,
+    username: &str,
+    password: &str,
+    title: &str,
+) -> Result<CredentialItem, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".into(), Value::String("create_password".into()));
+    payload.insert("domain".into(), Value::String(domain.to_owned()));
+    payload.insert("username".into(), Value::String(username.to_owned()));
+    payload.insert("password".into(), Value::String(password.to_owned()));
+    if !title.trim().is_empty() {
+        payload.insert("title".into(), Value::String(title.trim().to_owned()));
+    }
+    let val = rpc(Value::Object(payload), Duration::from_secs(60))?;
+    let parsed: PasswordWriteResponse =
+        serde_json::from_value(val).map_err(|e| format!("create_password decode error: {e}"))?;
+    if !parsed.ok {
+        return Err(if parsed.error.is_empty() {
+            "Failed to save password to iCloud Keychain".into()
+        } else {
+            parsed.error
+        });
+    }
+    parsed
+        .credential
+        .ok_or_else(|| "Daemon did not return created credential".into())
+}
+
+pub fn update_password(
+    uuid: &str,
+    expected_etag: &str,
+    domain: &str,
+    username: &str,
+    password: &str,
+    title: &str,
+) -> Result<CredentialItem, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".into(), Value::String("update_password".into()));
+    payload.insert("uuid".into(), Value::String(uuid.to_owned()));
+    payload.insert("expected_etag".into(), Value::String(expected_etag.to_owned()));
+    payload.insert("domain".into(), Value::String(domain.to_owned()));
+    payload.insert("username".into(), Value::String(username.to_owned()));
+    payload.insert("password".into(), Value::String(password.to_owned()));
+    if !title.trim().is_empty() {
+        payload.insert("title".into(), Value::String(title.trim().to_owned()));
+    }
+    let val = rpc(Value::Object(payload), Duration::from_secs(60))?;
+    let parsed: PasswordWriteResponse =
+        serde_json::from_value(val).map_err(|e| format!("update_password decode error: {e}"))?;
+    if !parsed.ok {
+        return Err(if parsed.error.is_empty() {
+            "Failed to update password in iCloud Keychain".into()
+        } else {
+            parsed.error
+        });
+    }
+    parsed
+        .credential
+        .ok_or_else(|| "Daemon did not return updated credential".into())
+}
+
+pub fn delete_password(uuid: &str, expected_domain: &str) -> Result<String, String> {
+    let val = rpc(
+        json!({
+            "op": "delete_password",
+            "uuid": uuid,
+            "expected_domain": expected_domain,
+        }),
+        Duration::from_secs(60),
+    )?;
+    if val.get("ok").and_then(Value::as_bool) != Some(true) {
+        let err = val
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Failed to delete password from iCloud Keychain");
+        return Err(err.to_owned());
+    }
+    Ok(uuid.to_owned())
+}
+
+pub fn delete_passkey(uuid: &str, expected_rp_id: &str) -> Result<String, String> {
+    let val = rpc(
+        json!({
+            "op": "delete_passkey",
+            "uuid": uuid,
+            "expected_rp_id": expected_rp_id,
+        }),
+        Duration::from_secs(60),
+    )?;
+    if val.get("ok").and_then(Value::as_bool) != Some(true) {
+        let err = val
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Failed to delete passkey from iCloud Keychain");
+        return Err(err.to_owned());
+    }
+    Ok(uuid.to_owned())
+}
+
 fn parse_login_outcome(resp: Result<Value, String>) -> LoginOutcome {
     let val = match resp {
         Ok(v) => v,

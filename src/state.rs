@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::daemon::{self, LoginOutcome, VaultLoadError};
 use crate::model::{
     Category, CredentialItem, DaemonStatus, EscrowBottle, SecurityReport, SelectedItem, SortMode,
-    TotpCodeUpdate, VaultData, mock_code, mock_vault_and_status, unix_now_f64,
+    TotpCodeUpdate, VaultData, generate_strong_password, mock_code, mock_vault_and_status,
+    unix_now_f64,
 };
 
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
@@ -90,6 +91,27 @@ pub struct Toast {
     pub expires_at: Instant,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorMode {
+    Create,
+    Edit { uuid: String, etag: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeleteTarget {
+    Password {
+        uuid: String,
+        domain: String,
+        username: String,
+        title: String,
+    },
+    Passkey {
+        uuid: String,
+        rp_id: String,
+        user_name: String,
+    },
+}
+
 pub enum BgEvent {
     BootStatus(Result<DaemonStatus, String>),
     VaultLoaded(Result<VaultData, VaultLoadError>),
@@ -100,6 +122,10 @@ pub enum BgEvent {
     ConfigUpdated(Result<DaemonStatus, String>),
     LoginResult(LoginOutcome),
     LogoutFinished(Result<DaemonStatus, String>),
+    PasswordCreated(Result<CredentialItem, String>),
+    PasswordUpdated(Result<CredentialItem, String>),
+    PasswordDeleted(Result<String, String>),
+    PasskeyDeleted(Result<String, String>),
 }
 
 pub struct PasswordsApp {
@@ -140,6 +166,21 @@ pub struct PasswordsApp {
     // Settings sheet
     pub settings_open: bool,
     pub confirm_signout: bool,
+
+    // Password create / edit sheet
+    pub editor_open: bool,
+    pub editor_mode: EditorMode,
+    pub ed_domain: TextEdit,
+    pub ed_username: TextEdit,
+    pub ed_password: TextEdit,
+    pub ed_title: TextEdit,
+    pub ed_busy: bool,
+    pub ed_error: Option<String>,
+
+    // Delete confirmation sheet
+    pub delete_target: Option<DeleteTarget>,
+    pub delete_busy: bool,
+    pub delete_error: Option<String>,
 
     // Sync & TOTP refresh state
     pub syncing: bool,
@@ -197,6 +238,17 @@ impl PasswordsApp {
             unlock_error: None,
             settings_open: false,
             confirm_signout: false,
+            editor_open: false,
+            editor_mode: EditorMode::Create,
+            ed_domain: TextEdit::default(),
+            ed_username: TextEdit::default(),
+            ed_password: TextEdit::default(),
+            ed_title: TextEdit::default(),
+            ed_busy: false,
+            ed_error: None,
+            delete_target: None,
+            delete_busy: false,
+            delete_error: None,
             syncing: false,
             totp_refresh_in_flight: false,
             last_totp_tick_sec: now_unix as i64,
@@ -666,6 +718,8 @@ impl PasswordsApp {
     pub fn trigger_logout(&mut self) {
         self.settings_open = false;
         self.confirm_signout = false;
+        self.editor_open = false;
+        self.delete_target = None;
         self.vault = VaultData::default();
         self.security = SecurityReport::default();
         self.selected = None;
@@ -687,6 +741,233 @@ impl PasswordsApp {
             let res = daemon::logout();
             let _ = tx.send(BgEvent::LogoutFinished(res));
         });
+    }
+
+    pub fn open_new_password_sheet(&mut self) {
+        self.settings_open = false;
+        self.delete_target = None;
+        self.editor_mode = EditorMode::Create;
+        self.ed_domain.clear();
+        self.ed_username.clear();
+        self.ed_password.clear();
+        self.ed_title.clear();
+        self.ed_busy = false;
+        self.ed_error = None;
+        self.editor_open = true;
+        self.dirty = true;
+    }
+
+    pub fn open_edit_password_sheet(&mut self, idx: usize) {
+        let Some(cred) = self.vault.credentials.get(idx).cloned() else {
+            return;
+        };
+        if cred.record_uuid.is_empty() || !cred.group.trim().is_empty() {
+            return;
+        }
+        self.settings_open = false;
+        self.delete_target = None;
+        self.editor_mode = EditorMode::Edit {
+            uuid: cred.record_uuid,
+            etag: cred.etag,
+        };
+        self.ed_domain = TextEdit::new(cred.domain);
+        self.ed_username = TextEdit::new(cred.username);
+        self.ed_password = TextEdit::new(cred.password);
+        self.ed_title = TextEdit::new(cred.title);
+        self.ed_busy = false;
+        self.ed_error = None;
+        self.editor_open = true;
+        self.dirty = true;
+    }
+
+    pub fn close_editor(&mut self) {
+        if self.ed_busy {
+            return;
+        }
+        self.editor_open = false;
+        self.ed_password.clear();
+        self.ed_error = None;
+        self.dirty = true;
+    }
+
+    pub fn generate_editor_password(&mut self) {
+        self.ed_password = TextEdit::new(generate_strong_password());
+        self.dirty = true;
+    }
+
+    pub fn submit_editor(&mut self) {
+        if self.ed_busy {
+            return;
+        }
+        let domain = self.ed_domain.text.trim().to_owned();
+        let username = self.ed_username.text.trim().to_owned();
+        let password = self.ed_password.text.clone();
+        let title = self.ed_title.text.trim().to_owned();
+
+        if domain.is_empty() {
+            self.ed_error = Some("Enter a website domain (for example, github.com).".into());
+            self.dirty = true;
+            return;
+        }
+        if password.is_empty() {
+            self.ed_error = Some("Enter or generate a password.".into());
+            self.dirty = true;
+            return;
+        }
+
+        self.ed_error = None;
+        self.ed_busy = true;
+        self.dirty = true;
+
+        match self.editor_mode.clone() {
+            EditorMode::Create => {
+                if self.mock {
+                    let now = unix_now_f64();
+                    let cred = CredentialItem {
+                        url: if domain.contains("://") {
+                            domain.clone()
+                        } else {
+                            format!("https://{domain}")
+                        },
+                        domain: domain.clone(),
+                        username,
+                        password,
+                        title: if title.is_empty() { domain } else { title },
+                        mdat: now,
+                        record_uuid: format!("MOCK-NEW-{}", now as u64),
+                        etag: "m-new".into(),
+                        ..CredentialItem::default()
+                    };
+                    self.handle_bg_event(BgEvent::PasswordCreated(Ok(cred)));
+                    return;
+                }
+                self.spawn_bg(move |tx| {
+                    let res = daemon::create_password(&domain, &username, &password, &title);
+                    let _ = tx.send(BgEvent::PasswordCreated(res));
+                });
+            }
+            EditorMode::Edit { uuid, etag } => {
+                if self.mock {
+                    let now = unix_now_f64();
+                    let updated = self
+                        .vault
+                        .credentials
+                        .iter()
+                        .find(|c| c.record_uuid == uuid)
+                        .cloned()
+                        .map(|mut c| {
+                            c.domain = domain.clone();
+                            c.url = if domain.contains("://") {
+                                domain.clone()
+                            } else {
+                                format!("https://{domain}")
+                            };
+                            c.username = username.clone();
+                            c.password = password.clone();
+                            if !title.is_empty() {
+                                c.title = title.clone();
+                            }
+                            c.mdat = now;
+                            c.etag = format!("{etag}+");
+                            c
+                        })
+                        .ok_or_else(|| "Item not found".to_owned());
+                    self.handle_bg_event(BgEvent::PasswordUpdated(updated));
+                    return;
+                }
+                self.spawn_bg(move |tx| {
+                    let res = daemon::update_password(&uuid, &etag, &domain, &username, &password, &title);
+                    let _ = tx.send(BgEvent::PasswordUpdated(res));
+                });
+            }
+        }
+    }
+
+    pub fn ask_delete_password(&mut self, idx: usize) {
+        let Some(cred) = self.vault.credentials.get(idx) else {
+            return;
+        };
+        if cred.record_uuid.is_empty() || !cred.group.trim().is_empty() {
+            return;
+        }
+        self.delete_error = None;
+        self.delete_busy = false;
+        self.delete_target = Some(DeleteTarget::Password {
+            uuid: cred.record_uuid.clone(),
+            domain: cred.domain.clone(),
+            username: cred.username.clone(),
+            title: cred.display_title(),
+        });
+        self.dirty = true;
+    }
+
+    pub fn ask_delete_passkey(&mut self, idx: usize) {
+        let Some(pk) = self.vault.passkeys.get(idx) else {
+            return;
+        };
+        if pk.record_uuid.is_empty() || !pk.group.trim().is_empty() {
+            return;
+        }
+        self.delete_error = None;
+        self.delete_busy = false;
+        self.delete_target = Some(DeleteTarget::Passkey {
+            uuid: pk.record_uuid.clone(),
+            rp_id: pk.rp_id.clone(),
+            user_name: pk.user_name.clone(),
+        });
+        self.dirty = true;
+    }
+
+    pub fn cancel_delete(&mut self) {
+        if self.delete_busy {
+            return;
+        }
+        self.delete_target = None;
+        self.delete_error = None;
+        self.dirty = true;
+    }
+
+    pub fn confirm_delete(&mut self) {
+        if self.delete_busy {
+            return;
+        }
+        let Some(target) = self.delete_target.clone() else {
+            return;
+        };
+        self.delete_busy = true;
+        self.delete_error = None;
+        self.dirty = true;
+
+        match target {
+            DeleteTarget::Password { uuid, domain, .. } => {
+                if self.mock {
+                    self.handle_bg_event(BgEvent::PasswordDeleted(Ok(uuid)));
+                    return;
+                }
+                self.spawn_bg(move |tx| {
+                    let res = daemon::delete_password(&uuid, &domain);
+                    let _ = tx.send(BgEvent::PasswordDeleted(res));
+                });
+            }
+            DeleteTarget::Passkey { uuid, rp_id, .. } => {
+                if self.mock {
+                    self.handle_bg_event(BgEvent::PasskeyDeleted(Ok(uuid)));
+                    return;
+                }
+                self.spawn_bg(move |tx| {
+                    let res = daemon::delete_passkey(&uuid, &rp_id);
+                    let _ = tx.send(BgEvent::PasskeyDeleted(res));
+                });
+            }
+        }
+    }
+
+    fn recompute_vault_stats(&mut self) {
+        self.security = SecurityReport::analyze(&self.vault.credentials);
+        self.status.password_count = self.vault.credentials.len();
+        self.status.totp_count = self.vault.credentials.iter().filter(|c| c.has_totp).count();
+        self.status.passkey_count = self.vault.passkeys.len();
+        self.status.wifi_count = self.vault.wifi.len();
     }
 
     // ── Poll & Event Draining ────────────────────────────────────────────────
@@ -907,6 +1188,78 @@ impl PasswordsApp {
             }
             BgEvent::LogoutFinished(Err(err)) => {
                 self.show_toast(err, ToastKind::Error);
+            }
+            BgEvent::PasswordCreated(Ok(cred)) => {
+                self.ed_busy = false;
+                self.editor_open = false;
+                self.ed_password.clear();
+                self.ed_error = None;
+                let new_idx = self.vault.credentials.len();
+                self.vault.credentials.push(cred);
+                self.recompute_vault_stats();
+                self.status.last_sync_ts = unix_now_f64() as i64;
+                self.category = Category::All;
+                self.selected = Some(SelectedItem::Credential(new_idx));
+                self.password_revealed = false;
+                self.show_toast("Saved to iCloud Keychain", ToastKind::Success);
+            }
+            BgEvent::PasswordCreated(Err(err)) => {
+                self.ed_busy = false;
+                self.ed_error = Some(err);
+            }
+            BgEvent::PasswordUpdated(Ok(updated)) => {
+                self.ed_busy = false;
+                self.editor_open = false;
+                self.ed_password.clear();
+                self.ed_error = None;
+                let mut target_idx = None;
+                for (i, c) in self.vault.credentials.iter_mut().enumerate() {
+                    if c.record_uuid == updated.record_uuid {
+                        *c = updated.clone();
+                        target_idx = Some(i);
+                        break;
+                    }
+                }
+                self.recompute_vault_stats();
+                self.status.last_sync_ts = unix_now_f64() as i64;
+                if let Some(i) = target_idx {
+                    self.selected = Some(SelectedItem::Credential(i));
+                }
+                self.password_revealed = false;
+                self.show_toast("Updated in iCloud Keychain", ToastKind::Success);
+            }
+            BgEvent::PasswordUpdated(Err(err)) => {
+                self.ed_busy = false;
+                self.ed_error = Some(err);
+            }
+            BgEvent::PasswordDeleted(Ok(uuid)) => {
+                self.delete_busy = false;
+                self.delete_target = None;
+                self.delete_error = None;
+                self.vault.credentials.retain(|c| c.record_uuid != uuid);
+                self.recompute_vault_stats();
+                self.status.last_sync_ts = unix_now_f64() as i64;
+                self.password_revealed = false;
+                self.ensure_valid_selection();
+                self.show_toast("Deleted from iCloud Keychain", ToastKind::Info);
+            }
+            BgEvent::PasswordDeleted(Err(err)) => {
+                self.delete_busy = false;
+                self.delete_error = Some(err);
+            }
+            BgEvent::PasskeyDeleted(Ok(uuid)) => {
+                self.delete_busy = false;
+                self.delete_target = None;
+                self.delete_error = None;
+                self.vault.passkeys.retain(|p| p.record_uuid != uuid);
+                self.recompute_vault_stats();
+                self.status.last_sync_ts = unix_now_f64() as i64;
+                self.ensure_valid_selection();
+                self.show_toast("Deleted Passkey from iCloud Keychain", ToastKind::Info);
+            }
+            BgEvent::PasskeyDeleted(Err(err)) => {
+                self.delete_busy = false;
+                self.delete_error = Some(err);
             }
         }
     }

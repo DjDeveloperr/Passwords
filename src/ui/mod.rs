@@ -2,6 +2,7 @@
 //! onboarding, lock screen, settings sheet, and floating copy toasts.
 
 pub mod detail;
+pub mod editor;
 pub mod list;
 pub mod onboarding;
 pub mod sidebar;
@@ -86,6 +87,16 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
 
     if s.settings_open && s.screen == Screen::Vault {
         root = root.child(onboarding::settings_sheet(s, t));
+    }
+
+    if s.editor_open && s.screen == Screen::Vault {
+        root = root.child(editor::editor_sheet(s, t));
+    }
+
+    if let Some(target) = &s.delete_target
+        && s.screen == Screen::Vault
+    {
+        root = root.child(editor::delete_confirm_sheet(s, target, t));
     }
 
     if let Some(toast) = &s.toast {

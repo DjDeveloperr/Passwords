@@ -25,6 +25,7 @@ fn main() {
     let force_onboarding = extra.iter().any(|a| a == "--onboarding");
     let start_codes = extra.iter().any(|a| a == "--codes");
     let start_light = extra.iter().any(|a| a == "--light");
+    let start_new_sheet = extra.iter().any(|a| a == "--new-sheet");
 
     let mut prefs = if headless {
         SavedPrefs {
@@ -80,6 +81,9 @@ fn main() {
         if start_codes {
             s.select_category(Category::Codes);
         }
+        if start_new_sheet {
+            s.open_new_password_sheet();
+        }
         s
     })
     .run();
@@ -120,6 +124,11 @@ fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    if e.is_command('n') && s.screen == Screen::Vault {
+        s.open_new_password_sheet();
+        tx.focus("ed-domain-in", true);
+        return true;
+    }
     if e.is_command('r') && s.screen == Screen::Vault {
         s.trigger_sync();
         return true;
@@ -135,6 +144,14 @@ fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if matches!(e.key, Key::Escape) {
+        if s.delete_target.is_some() {
+            s.cancel_delete();
+            return true;
+        }
+        if s.editor_open {
+            s.close_editor();
+            return true;
+        }
         if s.settings_open {
             s.settings_open = false;
             s.confirm_signout = false;

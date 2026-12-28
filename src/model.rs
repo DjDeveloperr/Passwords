@@ -75,6 +75,10 @@ pub struct CredentialItem {
     #[serde(default)]
     pub group: String,
     #[serde(default)]
+    pub record_uuid: String,
+    #[serde(default)]
+    pub etag: String,
+    #[serde(default)]
     pub verification_code: String,
     #[serde(default)]
     pub totp_expires: i64,
@@ -154,6 +158,10 @@ pub struct PasskeyItem {
     pub mdat: f64,
     #[serde(default)]
     pub group: String,
+    #[serde(default)]
+    pub record_uuid: String,
+    #[serde(default)]
+    pub etag: String,
 }
 
 impl PasskeyItem {
@@ -374,6 +382,43 @@ pub fn password_strength(pw: &str) -> Strength {
     }
 }
 
+pub fn generate_strong_password() -> String {
+    const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
+    const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const DIGITS: &[u8] = b"23456789";
+
+    let mut bytes = [0u8; 32];
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    if !ok {
+        let mut x = (unix_now_f64().to_bits()) ^ 0x9E37_79B9_7F4A_7C15;
+        for b in &mut bytes {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x & 0xFF) as u8;
+        }
+    }
+
+    // Apple Strong Password style: 3 groups of 6 chars (`xxxxxx-xxxxxx-xxxxxx`) with
+    // guaranteed uppercase + digit for maximum site compatibility & high entropy.
+    let mut chars = [b'a'; 18];
+    for (i, slot) in chars.iter_mut().enumerate() {
+        *slot = LOWER[(bytes[i] as usize) % LOWER.len()];
+    }
+    let up_pos = (bytes[18] as usize) % 18;
+    let mut dig_pos = (bytes[19] as usize) % 18;
+    if dig_pos == up_pos {
+        dig_pos = (dig_pos + 5) % 18;
+    }
+    chars[up_pos] = UPPER[(bytes[20] as usize) % UPPER.len()];
+    chars[dig_pos] = DIGITS[(bytes[21] as usize) % DIGITS.len()];
+
+    let s = std::str::from_utf8(&chars).unwrap_or("k9mP2vX8qLnR4zT7wB");
+    format!("{}-{}-{}", &s[0..6], &s[6..12], &s[12..18])
+}
+
 pub fn clean_domain(domain: &str) -> &str {
     let mut d = domain.trim();
     if let Some(rest) = d.strip_prefix("https://") {
@@ -444,6 +489,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 4) as f64,
             last_used: (now - 1800) as f64,
             group: String::new(),
+            record_uuid: "MOCK-UUID-GITHUB".into(),
+            etag: "m1".into(),
             verification_code: mock_code(1, now / period),
             totp_expires: expires,
             totp_period: period,
@@ -459,6 +506,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 12) as f64,
             last_used: (now - 3600 * 5) as f64,
             group: String::new(),
+            record_uuid: "MOCK-UUID-ICLOUD".into(),
+            etag: "m2".into(),
             verification_code: String::new(),
             totp_expires: 0,
             totp_period: 0,
@@ -474,6 +523,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 9) as f64,
             last_used: (now - 7200) as f64,
             group: "Engineering".into(),
+            record_uuid: String::new(),
+            etag: String::new(),
             verification_code: mock_code(2, now / period),
             totp_expires: expires,
             totp_period: period,
@@ -489,6 +540,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 2) as f64,
             last_used: (now - 5400) as f64,
             group: "Engineering".into(),
+            record_uuid: String::new(),
+            etag: String::new(),
             verification_code: mock_code(3, now / period),
             totp_expires: expires,
             totp_period: period,
@@ -504,6 +557,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 19) as f64,
             last_used: (now - 86400) as f64,
             group: "Engineering".into(),
+            record_uuid: String::new(),
+            etag: String::new(),
             verification_code: mock_code(4, now / period),
             totp_expires: expires,
             totp_period: period,
@@ -519,6 +574,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 24) as f64,
             last_used: (now - 86400 * 3) as f64,
             group: String::new(),
+            record_uuid: "MOCK-UUID-STRIPE".into(),
+            etag: "m6".into(),
             verification_code: mock_code(5, now / period),
             totp_expires: expires,
             totp_period: period,
@@ -534,6 +591,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 40) as f64,
             last_used: (now - 86400 * 6) as f64,
             group: "Family".into(),
+            record_uuid: String::new(),
+            etag: String::new(),
             verification_code: String::new(),
             totp_expires: 0,
             totp_period: 0,
@@ -549,6 +608,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 120) as f64,
             last_used: 0.0,
             group: String::new(),
+            record_uuid: "MOCK-UUID-FORUM".into(),
+            etag: "m8".into(),
             verification_code: String::new(),
             totp_expires: 0,
             totp_period: 0,
@@ -564,6 +625,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             mdat: (now - 86400 * 90) as f64,
             last_used: 0.0,
             group: "Family".into(),
+            record_uuid: String::new(),
+            etag: String::new(),
             verification_code: String::new(),
             totp_expires: 0,
             totp_period: 0,
@@ -598,6 +661,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             display_name: "Dj".into(),
             mdat: (now - 86400 * 8) as f64,
             group: String::new(),
+            record_uuid: "MOCK-PK-GITHUB".into(),
+            etag: "p1".into(),
         },
         PasskeyItem {
             credential_id: "pk_icloud_01".into(),
@@ -606,6 +671,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             display_name: "Dj".into(),
             mdat: (now - 86400 * 21) as f64,
             group: String::new(),
+            record_uuid: "MOCK-PK-APPLE".into(),
+            etag: "p2".into(),
         },
         PasskeyItem {
             credential_id: "pk_google_01".into(),
@@ -614,6 +681,8 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
             display_name: "Dj".into(),
             mdat: (now - 86400 * 14) as f64,
             group: String::new(),
+            record_uuid: "MOCK-PK-GOOGLE".into(),
+            etag: "p3".into(),
         },
     ];
 

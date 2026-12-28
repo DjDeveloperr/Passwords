@@ -48,7 +48,7 @@ pub fn onboarding_view(s: &PasswordsApp, t: Theme) -> El {
                     .child(ic(&icons::SHIELD_CHECK, 15.0, t.green))
                     .child(
                         label_wrap(
-                            "Read-only iCloud Keychain sync. Shared automatically with Cirrus.",
+                            "End-to-end encrypted iCloud Keychain sync. Shared automatically with Cirrus.",
                             theme::CAPTION,
                             t.text3,
                         )
