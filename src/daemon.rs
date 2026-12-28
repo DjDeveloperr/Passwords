@@ -114,6 +114,7 @@ pub fn ensure_daemon_running() -> Result<(), String> {
     // Fallback: spawn local daemon binary directly if systemd unit isn't installed.
     if let Some(home) = dirs::home_dir() {
         for bin in [
+            home.join(".local/bin/icp-keychaind"),
             home.join(".local/bin/icp-keychain-daemon"),
             home.join(".local/bin/icp-orion-daemon"),
         ] {

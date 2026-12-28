@@ -1,0 +1,28 @@
+[package]
+name = "icp-daemon"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native Rust iCloud Keychain daemon and CLI (TPM 2.0 / Apple SEP, Passwords & Cirrus drop-in)"
+
+[[bin]]
+name = "icp-keychaind"
+path = "src/main.rs"
+
+[dependencies]
+icp-client = { path = "../icp-client" }
+icp-crypto = { path = "../icp-crypto" }
+icp-proto = { path = "../icp-proto" }
+icp-vault = { path = "../icp-vault" }
+base64 = "0.22"
+libc = "0.2"
+plist = "1.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,17 @@
+[Unit]
+Description=Native Rust iCloud Keychain Daemon (icp-keychaind)
+After=graphical-session.target anisette-rs.service
+Wants=anisette-rs.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/icp-keychaind
+Environment=ICP_ANISETTE_URL=http://127.0.0.1:6970
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

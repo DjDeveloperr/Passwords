@@ -26,6 +26,10 @@ fn main() {
     let start_codes = extra.iter().any(|a| a == "--codes");
     let start_light = extra.iter().any(|a| a == "--light");
     let start_new_sheet = extra.iter().any(|a| a == "--new-sheet");
+    let start_select: Option<isize> = extra
+        .iter()
+        .find_map(|a| a.strip_prefix("--select="))
+        .and_then(|v| v.parse().ok());
 
     let mut prefs = if headless {
         SavedPrefs {
@@ -83,6 +87,9 @@ fn main() {
         }
         if start_new_sheet {
             s.open_new_password_sheet();
+        }
+        if let Some(delta) = start_select {
+            s.step_selection(delta);
         }
         s
     })

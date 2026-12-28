@@ -1,3 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/icp-proto",
+    "crates/icp-crypto",
+    "crates/icp-vault",
+    "crates/icp-client",
+    "crates/icp-daemon",
+]
+
 [package]
 name = "passwords"
 version = "0.1.0"
@@ -38,5 +49,5 @@ debug = false
 
 [profile.release]
 lto = "thin"
-codegen-units = 4
-strip = "debuginfo"
+codegen-units = 1
+strip = "symbols"
