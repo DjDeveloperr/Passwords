@@ -1,13 +1,14 @@
 //! Passwords — native macOS-style iCloud Keychain & 2FA desktop app for Linux.
 
 mod daemon;
+mod favicons;
 mod model;
 mod state;
 mod ui;
 
 use std::time::Duration;
 
-use cupertino_kit::{Appearance, theme};
+use cupertino_kit::{Appearance, CupertinoAppExt, theme};
 use rune::{App, AppSpec, Key, KeyEvent, Titlebar, Tx, WindowPlacement};
 
 use model::Category;
@@ -71,10 +72,12 @@ fn main() {
     };
 
     let mut app = App::new(spec)
+        .cupertino_low_power()
         .transparent(true)
         .titlebar(Titlebar::new(44.0).controls(true))
         .color_scheme(initial_scheme)
-        .on_placement(on_placement);
+        .on_placement(on_placement)
+        .on_visibility(on_visibility);
 
     if let Some(p) = placement {
         app = app.window_placement(p);
@@ -103,6 +106,10 @@ fn setup(s: &mut PasswordsApp, waker: rune::Waker) {
 
 fn poll(s: &mut PasswordsApp, _t: f64, tx: &mut Tx) -> bool {
     s.poll(tx)
+}
+
+fn on_visibility(s: &mut PasswordsApp, visible: bool, tx: &mut Tx) {
+    s.set_visible(visible, tx);
 }
 
 fn on_placement(s: &mut PasswordsApp, p: WindowPlacement, tx: &mut Tx) -> bool {

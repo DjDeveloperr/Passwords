@@ -2,8 +2,8 @@
 //! Clean, restrained, click-to-copy fields, zero visual clutter.
 
 use cupertino_kit::{
-    Theme, countdown_ring, destructive_btn, empty_state, flex_col, ic, icon_btn, icons,
-    inset_divider, label, label_trunc, label_wrap, monogram_avatar, pill_badge, secondary_btn,
+    IconBackdrop, Theme, countdown_ring, destructive_btn, empty_state, flex_col, ic, icon_btn,
+    icons, inset_divider, label, label_trunc, label_wrap, pill_badge, secondary_btn, site_avatar,
     spacer, theme,
 };
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row};
@@ -162,11 +162,20 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     };
 
     // Quiet, confident Apple header
+    let fav = s.favicon_for(&host);
     let mut hero = row()
         .w_full()
         .center_y()
         .gap(14.0)
-        .child(monogram_avatar(&title, 48.0, 12.0, t))
+        .child(site_avatar(
+            fav.map(|f| &f.pixels),
+            fav.map(|f| f.backdrop).unwrap_or(IconBackdrop::NeutralPlate),
+            &title,
+            48.0,
+            12.0,
+            false,
+            t,
+        ))
         .child(
             col()
                 .grow(1.0)
@@ -517,11 +526,20 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     let uname = pk.user_name.clone();
     let dname = pk.display_name.clone();
 
+    let fav = s.favicon_for(&rp);
     let hero = row()
         .w_full()
         .center_y()
         .gap(14.0)
-        .child(monogram_avatar(&title, 48.0, 12.0, t))
+        .child(site_avatar(
+            fav.map(|f| &f.pixels),
+            fav.map(|f| f.backdrop).unwrap_or(IconBackdrop::NeutralPlate),
+            &title,
+            48.0,
+            12.0,
+            false,
+            t,
+        ))
         .child(
             col()
                 .grow(1.0)

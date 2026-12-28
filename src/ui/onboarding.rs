@@ -1,10 +1,10 @@
 //! Apple Account sign-in onboarding wizard, Lock Screen, Daemon Error screen, and Settings sheet.
 
 use cupertino_kit::{
-    Accent, Appearance, Theme, Tint, accent_btn, destructive_btn, divider_subtle, glass, ic,
-    icon_btn, icons, inset_divider, label, label_trunc, label_wrap, labeled_secret_field,
-    labeled_text_field, modal_sheet, pill_badge, pin_fill, secondary_btn, spacer, switch_control,
-    theme,
+    Accent, Appearance, Theme, Tint, accent_btn, destructive_btn, divider_subtle,
+    glass_over_compositor, ic, icon_btn, icons, inset_divider, label, label_trunc, label_wrap,
+    labeled_secret_field, labeled_text_field, modal_sheet, pill_badge, pin_fill, secondary_btn,
+    spacer, switch_control, theme,
 };
 use rune::{Color, Cursor, El, Tx, col, el, row};
 
@@ -313,7 +313,7 @@ pub fn onboarding_view(s: &PasswordsApp, t: Theme) -> El {
             )
             .child(card_body)
     } else {
-        glass(card_body, 18.0, Tint::Bar, t)
+        glass_over_compositor(card_body, 18.0, Tint::Bar, t)
     };
 
     pin_fill(el().key("onboarding-root"))
@@ -391,7 +391,7 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
                 .h(44.0)
                 .window_drag(),
         )
-        .child(glass(inner, 18.0, Tint::Bar, t))
+        .child(glass_over_compositor(inner, 18.0, Tint::Bar, t))
 }
 
 pub fn loading_view(t: Theme) -> El {
@@ -452,7 +452,7 @@ pub fn daemon_error_view(err: &str, t: Theme) -> El {
             Color::TRANSPARENT
         })
         .center()
-        .child(glass(inner, 18.0, Tint::Bar, t))
+        .child(glass_over_compositor(inner, 18.0, Tint::Bar, t))
 }
 
 pub fn settings_sheet(s: &PasswordsApp, t: Theme) -> El {
@@ -611,6 +611,27 @@ pub fn settings_sheet(s: &PasswordsApp, t: Theme) -> El {
                 .justify_between()
                 .child(label("Accent", theme::BODY, t.text))
                 .child(swatches),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(label("Website Icons", theme::BODY, t.text))
+                        .child(label("Fetch and cache site favicons", theme::CAPTION, t.text3)),
+                )
+                .child(
+                    switch_control(
+                        "set-favicons",
+                        s.prefs.show_favicons,
+                        "Website Icons",
+                        t,
+                    )
+                    .on_press(|s: &mut PasswordsApp| s.toggle_favicons()),
+                ),
         )
         .child(divider_subtle(t))
         .child(

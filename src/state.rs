@@ -10,6 +10,7 @@ use rune::{SecretCopy, TextEdit, Tx, Waker};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::{self, LoginOutcome, VaultLoadError};
+use crate::favicons::{CachedFavicon, FaviconStore};
 use crate::model::{
     Category, CredentialItem, DaemonStatus, EscrowBottle, SecurityReport, SelectedItem, SortMode,
     TotpCodeUpdate, VaultData, generate_strong_password, mock_code, mock_vault_and_status,
@@ -19,6 +20,10 @@ use crate::model::{
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 const TOAST_TTL: Duration = Duration::from_secs(3);
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedPrefs {
     #[serde(default)]
@@ -27,6 +32,8 @@ pub struct SavedPrefs {
     pub accent: Accent,
     #[serde(default)]
     pub sort: SortMode,
+    #[serde(default = "default_true")]
+    pub show_favicons: bool,
     #[serde(default)]
     pub window: Option<(i32, i32, u32, u32, bool)>,
 }
@@ -37,6 +44,7 @@ impl Default for SavedPrefs {
             appearance: Appearance::System,
             accent: Accent::Blue,
             sort: SortMode::Alphabetical,
+            show_favicons: true,
             window: None,
         }
     }
@@ -195,6 +203,8 @@ pub struct PasswordsApp {
     // Compositor & redraw state
     pub glass: LibGlassBridge,
     pub dirty: bool,
+    pub window_visible: bool,
+    pub favicons: FaviconStore,
 
     // Background worker channel
     tx_bg: Sender<BgEvent>,
@@ -257,6 +267,8 @@ impl PasswordsApp {
             active_secret_copy: None,
             glass: LibGlassBridge::open(1),
             dirty: true,
+            window_visible: true,
+            favicons: FaviconStore::new(),
             tx_bg,
             rx_bg,
             waker: None,
@@ -273,12 +285,64 @@ impl PasswordsApp {
                 Screen::Vault
             };
             app.ensure_valid_selection();
+            app.prefetch_vault_favicons();
         }
         app
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
+        self.favicons.set_waker(waker.clone());
         self.waker = Some(waker);
+    }
+
+    pub fn set_visible(&mut self, visible: bool, tx: &mut Tx) {
+        if self.window_visible == visible {
+            return;
+        }
+        self.window_visible = visible;
+        if visible {
+            self.now_unix = unix_now_f64();
+            self.dirty = true;
+            tx.wake_after(Duration::from_millis(16));
+        }
+    }
+
+    pub fn favicon_for(&self, domain: &str) -> Option<&CachedFavicon> {
+        if !self.prefs.show_favicons {
+            return None;
+        }
+        self.favicons.get(domain)
+    }
+
+    pub fn toggle_favicons(&mut self) {
+        self.prefs.show_favicons = !self.prefs.show_favicons;
+        self.prefs_dirty = true;
+        self.dirty = true;
+        if self.prefs.show_favicons {
+            self.prefetch_vault_favicons();
+        }
+    }
+
+    pub fn prefetch_vault_favicons(&mut self) {
+        if !self.prefs.show_favicons {
+            return;
+        }
+        let allow_network = !rune::is_headless();
+        let domains: Vec<String> = self
+            .vault
+            .credentials
+            .iter()
+            .map(|c| {
+                let h = c.clean_host();
+                if h.is_empty() {
+                    c.domain.clone()
+                } else {
+                    h.to_owned()
+                }
+            })
+            .chain(self.vault.passkeys.iter().map(|p| p.rp_id.clone()))
+            .collect();
+        self.favicons.prefetch(domains, allow_network);
     }
 
     pub fn boot(&mut self) {
@@ -981,13 +1045,18 @@ impl PasswordsApp {
             self.handle_bg_event(ev);
         }
 
-        // Expire toast automatically.
+        // Drain newly decoded website favicons.
+        if self.favicons.drain() {
+            changed = true;
+        }
+
+        // Expire toast automatically with a single exact wakeup (no 250 ms polling).
         if let Some(t) = &self.toast {
             if Instant::now() >= t.expires_at {
                 self.toast = None;
                 changed = true;
-            } else {
-                tx.wake_after(Duration::from_millis(250));
+            } else if self.window_visible {
+                tx.wake_after(cupertino_kit::toast_wait(t.expires_at));
             }
         }
 
@@ -997,19 +1066,22 @@ impl PasswordsApp {
             self.prefs.save();
         }
 
-        // Keep live 2FA countdown rings silky smooth when viewing Codes or a 2FA credential.
-        let showing_2fa = self.screen == Screen::Vault
+        // Tick 2FA countdown rings once per exact whole-second boundary (1 Hz instead of 10 Hz)
+        // and stop completely when the window is hidden or not displaying a 2FA code.
+        let showing_2fa = self.window_visible
+            && self.screen == Screen::Vault
             && (self.category == Category::Codes
                 || self
                     .selected_credential()
                     .is_some_and(|(_, c)| c.has_totp));
         if showing_2fa {
             let now = unix_now_f64();
-            if (now - self.now_unix).abs() >= 0.08 {
+            let now_sec = now.floor() as i64;
+            if now_sec != self.last_totp_tick_sec {
                 self.now_unix = now;
+                self.last_totp_tick_sec = now_sec;
                 changed = true;
             }
-            let now_sec = now as i64;
             let needs_rollover = self
                 .vault
                 .credentials
@@ -1018,8 +1090,7 @@ impl PasswordsApp {
             if needs_rollover && !self.totp_refresh_in_flight {
                 self.refresh_totp_codes(now_sec);
             }
-            self.last_totp_tick_sec = now_sec;
-            tx.wake_after(Duration::from_millis(100));
+            tx.wake_after(cupertino_kit::next_second_wait(now));
         }
 
         changed
@@ -1073,6 +1144,7 @@ impl PasswordsApp {
                 self.screen = Screen::Vault;
                 self.now_unix = unix_now_f64();
                 self.ensure_valid_selection();
+                self.prefetch_vault_favicons();
             }
             BgEvent::VaultLoaded(Err(VaultLoadError::AuthRequired(msg))) => {
                 self.unlock_error = if msg.is_empty() { None } else { Some(msg) };
@@ -1201,6 +1273,7 @@ impl PasswordsApp {
                 self.category = Category::All;
                 self.selected = Some(SelectedItem::Credential(new_idx));
                 self.password_revealed = false;
+                self.prefetch_vault_favicons();
                 self.show_toast("Saved to iCloud Keychain", ToastKind::Success);
             }
             BgEvent::PasswordCreated(Err(err)) => {
@@ -1226,6 +1299,7 @@ impl PasswordsApp {
                     self.selected = Some(SelectedItem::Credential(i));
                 }
                 self.password_revealed = false;
+                self.prefetch_vault_favicons();
                 self.show_toast("Updated in iCloud Keychain", ToastKind::Success);
             }
             BgEvent::PasswordUpdated(Err(err)) => {

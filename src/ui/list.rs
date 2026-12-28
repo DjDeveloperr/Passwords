@@ -2,10 +2,10 @@
 //! and a dedicated live 2FA Codes view.
 
 use cupertino_kit::{
-    Theme, countdown_ring, divider_subtle, empty_state, ic, icons, inset_divider, label,
-    label_trunc, monogram_avatar, search_field, theme,
+    IconBackdrop, Theme, countdown_ring, divider_subtle, empty_state, ic, icons, inset_divider,
+    label, label_trunc, search_field, site_avatar, theme,
 };
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row};
 
 use crate::model::{Category, SelectedItem, format_relative_ts, format_totp_code};
 use crate::state::PasswordsApp;
@@ -170,27 +170,25 @@ fn selected_fill(selected: bool, t: Theme) -> (Color, Color, Color) {
     }
 }
 
-fn row_monogram(seed: &str, size: f32, radius: f32, selected: bool, t: Theme) -> El {
-    if !selected {
-        return monogram_avatar(seed, size, radius, t);
-    }
-    let ch = seed
-        .trim()
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
-        .unwrap_or('?');
-    el().size(size, size)
-        .radius(radius)
-        .continuous_corners()
-        .center()
-        .fill(Color::WHITE.alpha(0.22))
-        .border(t.hair, Color::WHITE.alpha(0.18))
-        .child(label(
-            ch.to_string(),
-            TextStyle::new(size * 0.44, 600.0),
-            Color::WHITE,
-        ))
+fn row_avatar(
+    s: &PasswordsApp,
+    domain: &str,
+    seed: &str,
+    size: f32,
+    radius: f32,
+    selected: bool,
+    t: Theme,
+) -> El {
+    let fav = s.favicon_for(domain);
+    site_avatar(
+        fav.map(|f| &f.pixels),
+        fav.map(|f| f.backdrop).unwrap_or(IconBackdrop::NeutralPlate),
+        seed,
+        size,
+        radius,
+        selected,
+        t,
+    )
 }
 
 fn credential_row(
@@ -229,7 +227,7 @@ fn credential_row(
         .label(format!("{title} {subtitle}"))
         .focusable(true)
         .on_press(move |s: &mut PasswordsApp| s.select_item(SelectedItem::Credential(idx)))
-        .child(row_monogram(&title, 34.0, 8.5, selected, t));
+        .child(row_avatar(s, cred.clean_host(), &title, 34.0, 8.5, selected, t));
 
     if is_codes {
         let period = (cred.totp_period.max(1)) as f32;
@@ -368,7 +366,7 @@ fn passkey_row(s: &PasswordsApp, idx: usize, selected: bool, t: Theme) -> El {
         .a11y_selected(selected)
         .focusable(true)
         .on_press(move |s: &mut PasswordsApp| s.select_item(SelectedItem::Passkey(idx)))
-        .child(row_monogram(&title, 34.0, 8.5, selected, t))
+        .child(row_avatar(s, &pk.rp_id, &title, 34.0, 8.5, selected, t))
         .child(
             col()
                 .grow(1.0)
