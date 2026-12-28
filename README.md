@@ -4,7 +4,7 @@ A native macOS-style **iCloud Keychain & Passwords** app for Linux written in Ru
 
 ## Features
 
-- **Apple Passwords Design** — 3-column macOS Sequoia/Tahoe layout with Liquid Glass sidebar (`libglass` 240 Hz optical frost on Hyprland + solid fallback elsewhere), 2-column category tile grid (**All**, **Passkeys**, **Codes**, **Wi-Fi**, **Security**), Shared Groups, and inset-grouped detail cards.
+- **Liquid Glass Design** — 3-column adaptive layout with Liquid Glass sidebar (`libglass` 240 Hz optical frost on Hyprland + solid fallback elsewhere), 2-column category tile grid (**All**, **Passkeys**, **Codes**, **Wi-Fi**, **Security**), Shared Groups, and inset-grouped detail cards.
 - **Passwords & Live 2FA Verification Codes** — First-class **Codes** view with large tabular `482 917` verification codes, smooth animated 30-second radial countdown rings, and automatic daemon rollover refresh without ever exposing raw TOTP secrets.
 - **Easy Sign-In Onboarding** — Native Apple Account onboarding right inside the app (Apple ID + Password → 6-digit Apple 2FA → Trusted Device Passcode escrow picker → automatic encrypted sync).
 - **Automatic Cirrus Integration** — Shares the exact same `icp-keychain.sock` / `icp-orion.sock` encrypted daemon with [Cirrus](https://github.com/DjDeveloperr/Cirrus) (single login, single hardware-backed session, single sync schedule) and opens websites directly in Cirrus.
