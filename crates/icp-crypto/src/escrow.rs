@@ -6,7 +6,14 @@
 //!   recovered peer's P-384 signing & encryption keys.
 //! - Voucher creation signed by the recovered identity.
 
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
+use aes::Aes256;
+use aes_gcm::{
+    AesGcm, KeyInit, Nonce,
+    aead::{
+        Aead,
+        consts::{U12, U16, U32},
+    },
+};
 use hkdf::Hkdf;
 use num_bigint::BigUint;
 use num_traits::{Num, Zero};
@@ -261,24 +268,32 @@ impl RecoveredIdentity {
 
 pub fn recover_identity(bottle: &OtBottle, entropy: &[u8], adsid: &str) -> Result<RecoveredIdentity> {
     let mut key = derive_symmetric_key(entropy, adsid)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| CryptoError::DecryptionFailed(format!("AES-GCM key: {e}")))?;
-    key.zeroize();
-
-    if bottle.iv.len() != 12 {
-        return Err(CryptoError::DecryptionFailed(format!(
-            "bottle IV must be 12 bytes, got {}",
-            bottle.iv.len()
-        )));
-    }
-    let nonce = Nonce::from_slice(&bottle.iv);
     let mut combined = Vec::with_capacity(bottle.ct.len() + bottle.auth_code.len());
     combined.extend_from_slice(&bottle.ct);
     combined.extend_from_slice(&bottle.auth_code);
 
-    let mut plaintext = cipher
-        .decrypt(nonce, combined.as_slice())
-        .map_err(|_| CryptoError::DecryptionFailed("bottle AES-GCM decrypt failed".into()))?;
+    // Apple's OTBottle uses a 32-byte AES-GCM IV (NIST SP 800-38D GHASH J0 derivation);
+    // support standard 12-byte, 16-byte, and 32-byte nonces cleanly.
+    let decrypt_res = match bottle.iv.len() {
+        12 => AesGcm::<Aes256, U12>::new_from_slice(&key)
+            .map_err(|e| CryptoError::DecryptionFailed(format!("AES-GCM key: {e}")))?
+            .decrypt(Nonce::from_slice(&bottle.iv), combined.as_slice())
+            .map_err(|_| CryptoError::DecryptionFailed("bottle AES-GCM decrypt failed".into())),
+        16 => AesGcm::<Aes256, U16>::new_from_slice(&key)
+            .map_err(|e| CryptoError::DecryptionFailed(format!("AES-GCM key: {e}")))?
+            .decrypt(Nonce::from_slice(&bottle.iv), combined.as_slice())
+            .map_err(|_| CryptoError::DecryptionFailed("bottle AES-GCM decrypt failed".into())),
+        32 => AesGcm::<Aes256, U32>::new_from_slice(&key)
+            .map_err(|e| CryptoError::DecryptionFailed(format!("AES-GCM key: {e}")))?
+            .decrypt(Nonce::from_slice(&bottle.iv), combined.as_slice())
+            .map_err(|_| CryptoError::DecryptionFailed("bottle AES-GCM decrypt failed".into())),
+        n => Err(CryptoError::DecryptionFailed(format!(
+            "unsupported bottle AES-GCM IV length {n}"
+        ))),
+    };
+    key.zeroize();
+
+    let mut plaintext = decrypt_res?;
     let (mut sign_x963, mut enc_x963) = parse_ot_internal_bottle(&plaintext)?;
     plaintext.zeroize();
 
@@ -292,4 +307,118 @@ pub fn recover_identity(bottle: &OtBottle, entropy: &[u8], adsid: &str) -> Resul
         signing_key,
         encryption_key,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_encrypted_bottle(
+        peer_id: &str,
+        bottle_id: &str,
+        sign_key: &PeerKey,
+        enc_key: &PeerKey,
+        entropy: &[u8],
+        adsid: &str,
+        iv: &[u8],
+    ) -> OtBottle {
+        let sign_priv = Writer::new()
+            .bytes(2, &sign_key.private_x963())
+            .finish();
+        let enc_priv = Writer::new()
+            .bytes(2, &enc_key.private_x963())
+            .finish();
+        let internal = Writer::new()
+            .message(3, sign_priv)
+            .message(4, enc_priv)
+            .finish();
+
+        let key = derive_symmetric_key(entropy, adsid).unwrap();
+        let ct_and_tag = match iv.len() {
+            12 => AesGcm::<Aes256, U12>::new_from_slice(&key)
+                .unwrap()
+                .encrypt(Nonce::from_slice(iv), internal.as_slice())
+                .unwrap(),
+            16 => AesGcm::<Aes256, U16>::new_from_slice(&key)
+                .unwrap()
+                .encrypt(Nonce::from_slice(iv), internal.as_slice())
+                .unwrap(),
+            32 => AesGcm::<Aes256, U32>::new_from_slice(&key)
+                .unwrap()
+                .encrypt(Nonce::from_slice(iv), internal.as_slice())
+                .unwrap(),
+            n => panic!("unexpected test iv len {n}"),
+        };
+        let split = ct_and_tag.len() - 16;
+        OtBottle {
+            peer_id: peer_id.into(),
+            bottle_id: bottle_id.into(),
+            escrowed_signing_key: sign_key.public_spki(),
+            escrowed_encryption_key: enc_key.public_spki(),
+            ct: ct_and_tag[..split].to_vec(),
+            auth_code: ct_and_tag[split..].to_vec(),
+            iv: iv.to_vec(),
+        }
+    }
+
+    #[test]
+    fn recover_identity_supports_32_16_and_12_byte_iv_and_signs_voucher() {
+        let sign_key = PeerKey::generate();
+        let enc_key = PeerKey::generate();
+        let entropy = [0xABu8; 32];
+        let adsid = "000123-45-6789-0123-456789ABCDEF";
+
+        for iv_len in [32usize, 16, 12] {
+            let iv = vec![0x33u8; iv_len];
+            let bottle = build_encrypted_bottle(
+                "E-SPONSOR-PEER-1",
+                "com.apple.icdp.record.test",
+                &sign_key,
+                &enc_key,
+                &entropy,
+                adsid,
+                &iv,
+            );
+            let encoded = bottle.encode();
+            let parsed = OtBottle::parse(&encoded).unwrap();
+            assert_eq!(parsed.iv.len(), iv_len);
+
+            let recovered = recover_identity(&parsed, &entropy, adsid).unwrap();
+            assert_eq!(recovered.peer_id, "E-SPONSOR-PEER-1");
+            assert_eq!(recovered.signing_key.private_x963(), sign_key.private_x963());
+            assert_eq!(recovered.encryption_key.private_x963(), enc_key.private_x963());
+
+            // Verify voucher signature with reason=1 (recovery)
+            let voucher = recovered.make_voucher("E-BENEFICIARY-PEER-2", 1);
+            sign_key
+                .verify_sha384(&prefixed_data(&voucher.info, VOUCHER_SIG_TYPE), &voucher.sig)
+                .unwrap();
+            let vf = decode_fields(&voucher.info).unwrap();
+            assert_eq!(icp_proto::codec::first_varint(&vf, 1), Some(1));
+            assert_eq!(first_str(&vf, 2).as_deref(), Some("E-BENEFICIARY-PEER-2"));
+            assert_eq!(first_str(&vf, 3).as_deref(), Some("E-SPONSOR-PEER-1"));
+        }
+    }
+
+    #[test]
+    fn recover_identity_rejects_wrong_entropy_or_adsid() {
+        let sign_key = PeerKey::generate();
+        let enc_key = PeerKey::generate();
+        let entropy = [0xCDu8; 32];
+        let adsid = "000123-45-6789-0123-456789ABCDEF";
+        let iv = [0x55u8; 32];
+        let bottle = build_encrypted_bottle(
+            "E-SPONSOR-PEER-1",
+            "bottle-1",
+            &sign_key,
+            &enc_key,
+            &entropy,
+            adsid,
+            &iv,
+        );
+
+        let wrong_entropy = [0x01u8; 32];
+        assert!(recover_identity(&bottle, &wrong_entropy, adsid).is_err());
+        assert!(recover_identity(&bottle, &entropy, "wrong-adsid").is_err());
+    }
 }

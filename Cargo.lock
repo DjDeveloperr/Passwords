@@ -1811,6 +1811,8 @@ dependencies = [
  "icp-crypto",
  "icp-proto",
  "icp-vault",
+ "num-bigint",
+ "num-traits",
  "p256",
  "p384",
  "pbkdf2",

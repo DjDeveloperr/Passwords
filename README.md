@@ -28,11 +28,20 @@ A native macOS-style **iCloud Keychain, Passkeys & 2FA** desktop app and hardwar
 
 ## Quick Start
 
+1. **Run a local Anisette v3 server** (required for Apple Account sign-in and iCloud sync) on port `6970` (or set `ICP_ANISETTE_URL` in `~/.config/systemd/user/icp-orion-daemon.service`):
+
+```bash
+# Example using anisette-rs:
+anisette-rs --state-dir ~/.local/share/anisette-rs serve --port 6970
+```
+
+2. **Build and install Passwords + `icp-keychaind`**:
+
 ```bash
 ./packaging/install.sh
 ```
 
-This builds the entire release workspace (`passwords` + `icp-keychaind`), installs the binaries into `~/.local/bin`, writes the desktop entry and Cirrus helper wrappers, and installs + enables the hardened `icp-orion-daemon.service` systemd user unit.
+This builds the entire release workspace (`passwords` + `icp-keychaind`), installs the binaries into `~/.local/bin`, writes the desktop entry and Cirrus helper wrappers, and installs, enables, and starts `icp-orion-daemon.service`.
 
 Run the GUI with realistic demo data (no Apple Account required):
 

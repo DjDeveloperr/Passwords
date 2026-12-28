@@ -239,26 +239,8 @@ pub fn encode_fetch_recoverable_tlkshares_request(peer_id: &str) -> Vec<u8> {
     Writer::new().string(1, peer_id).finish()
 }
 
-pub fn encode_fetch_viable_bottles_request(
-    alt_dsid: &str,
-    context: &str,
-    flow_id: &str,
-    device_session_id: &str,
-) -> Vec<u8> {
-    let mut w = Writer::new();
-    if !alt_dsid.is_empty() {
-        w = w.string(1, alt_dsid);
-    }
-    if !context.is_empty() {
-        w = w.string(2, context);
-    }
-    if !flow_id.is_empty() {
-        w = w.string(3, flow_id);
-    }
-    if !device_session_id.is_empty() {
-        w = w.string(4, device_session_id);
-    }
-    w.finish()
+pub fn encode_fetch_viable_bottles_request() -> Vec<u8> {
+    Writer::new().uint64(1, 1).bytes(2, &[]).finish()
 }
 
 #[derive(Clone, Debug, Default)]

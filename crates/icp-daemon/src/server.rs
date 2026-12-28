@@ -888,7 +888,7 @@ async fn handle_login_2fa(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Value
 
 async fn finish_post_gsa(
     apple_id: &str,
-    _password: &str,
+    password: &str,
     spd: &plist::Dictionary,
     paths: &IcpPaths,
     device: &icp_vault::store::DeviceIdentity,
@@ -999,7 +999,7 @@ async fn finish_post_gsa(
     let mut st = state.lock().await;
     st.pending_login = Some(PendingLogin {
         apple_id: apple_id.to_string(),
-        password: String::new(),
+        password: password.to_string(),
         stage: "needs_passcode".into(),
         factor: String::new(),
         dsid: pet_info.dsid,
@@ -1044,7 +1044,7 @@ async fn handle_login_passcode(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
         });
     }
 
-    let (paths, device, apple_id, pet, escrow_host, chosen, mut session) = {
+    let (paths, device, apple_id, password, mut pet, escrow_host, chosen, mut session) = {
         let st = state.lock().await;
         let Some(p) = st.pending_login.as_ref() else {
             return json!({ "ok": false, "state": "error", "error": "No pending escrow join" });
@@ -1065,6 +1065,7 @@ async fn handle_login_passcode(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
             st.keys.paths().clone(),
             device,
             p.apple_id.clone(),
+            p.password.clone(),
             p.pet.clone(),
             p.escrow_host.clone(),
             chosen,
@@ -1076,6 +1077,18 @@ async fn handle_login_passcode(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
         Ok(a) => a,
         Err(e) => return json!({ "ok": false, "state": "error", "error": e.to_string() }),
     };
+
+    // Mint a fresh GSA PET right before the irreversible escrow call so it cannot
+    // expire while the user is picking a device and entering its passcode.
+    if !password.is_empty() {
+        let gsa = GsaClient::new(&device, &anisette);
+        if let Ok(res) = gsa.authenticate(&apple_id, &password, "escrow re-auth").await
+            && let Ok(fresh_pet) = extract_pet(&res.spd)
+        {
+            pet = fresh_pet.pet;
+        }
+    }
+
     let oct = match OctagonClient::connect(&mut session, &device, &anisette).await {
         Ok(o) => o,
         Err(e) => return json!({ "ok": false, "state": "error", "error": e.to_string() }),

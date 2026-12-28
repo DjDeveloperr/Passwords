@@ -358,7 +358,7 @@ impl<'a> OctagonClient<'a> {
     }
 
     pub async fn fetch_viable_bottles(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        let req = encode_fetch_viable_bottles_request("", "", "", "");
+        let req = encode_fetch_viable_bottles_request();
         let res = self.transport.invoke("fetchViableBottles", &req).await?;
         let raw = res.serialized_result()?;
         let f = decode_fields(&raw)?;
@@ -449,7 +449,7 @@ impl<'a> OctagonClient<'a> {
             .get("peer_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ClientError::Octagon("missing peer_id".into()))?;
-        let voucher = identity.make_voucher(our_peer_id, 2);
+        let voucher = identity.make_voucher(our_peer_id, 1);
 
         let changes = self.fetch_changes(None).await?;
         let (mut includeds, stable_clock, dyn_clock) =

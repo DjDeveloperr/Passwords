@@ -53,6 +53,7 @@ pub fn build_apple_oneshot_client(timeout_secs: u64) -> Result<Client> {
         .map_err(|e| ClientError::Gsa(format!("invalid embedded Apple Root CA: {e}")))?;
     Ok(Client::builder()
         .add_root_certificate(apple_cert)
+        .http1_only()
         .pool_max_idle_per_host(0)
         .timeout(Duration::from_secs(timeout_secs))
         .build()?)
