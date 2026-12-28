@@ -44,6 +44,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user enable --now icp-orion-daemon.service >/dev/null 2>&1 || true
+  systemctl --user restart icp-orion-daemon.service >/dev/null 2>&1 || true
 fi
 
 echo "Installed:"
