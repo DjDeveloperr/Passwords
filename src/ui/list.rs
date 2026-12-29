@@ -2,8 +2,8 @@
 //! and a dedicated live 2FA Codes view.
 
 use cupertino_kit::{
-    IconBackdrop, Theme, countdown_ring, divider_subtle, empty_state, ic, icons, inset_divider,
-    label, label_trunc, search_field, site_avatar, theme,
+    ChildOpt, IconBackdrop, Theme, countdown_ring, divider_subtle, empty_state, ic, icons,
+    inset_divider, label, label_trunc, search_field, site_avatar, theme,
 };
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, row};
 
@@ -12,7 +12,7 @@ use crate::state::PasswordsApp;
 
 pub const LIST_W: f32 = 318.0;
 
-pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
+pub fn view(s: &PasswordsApp, width: f32, controls: Option<El>, t: Theme) -> El {
     let items = s.visible_items();
     let count = items.len();
     let is_codes = s.category == Category::Codes;
@@ -173,6 +173,7 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
         .h_full()
         .fill(list_bg)
         .border_sides([0.0, t.hair, 0.0, 0.0], t.sep)
+        .child_opt(controls)
         .child(top)
         .child(divider_subtle(t))
         .child(list_body)

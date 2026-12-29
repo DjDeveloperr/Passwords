@@ -7,7 +7,9 @@ pub mod list;
 pub mod onboarding;
 pub mod sidebar;
 
-use cupertino_kit::{CupertinoCxExt, Theme, toast_capsule};
+use cupertino_kit::{
+    CupertinoCxExt, Theme, full_size_window, toast_capsule, window_controls_bar,
+};
 use rune::{Color, Cx, El, el, row};
 
 use crate::state::{PasswordsApp, Screen};
@@ -15,8 +17,9 @@ use crate::state::{PasswordsApp, Screen};
 pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
     let zoom = cx.apply_system_scale();
     let dark = s.prefs.appearance.is_dark(cx.system_dark());
+    let focused = s.activity == cupertino_kit::WindowActivity::Focused;
     let inactive = s.glass.clear_when_inactive(
-        s.activity == cupertino_kit::WindowActivity::Focused,
+        focused,
         cx.system_reduced_transparency(),
     );
     let glass_live = !inactive && s.glass.plugin_alive();
@@ -54,21 +57,40 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
         .key("passwords-root")
         .w_full()
         .h_full()
-        .fill(root_bg)
-        .clip_soft(0.0);
+        .fill(root_bg);
 
     match &s.screen {
         Screen::Loading => {
-            root = root.child(onboarding::loading_view(t));
+            root = root
+                .child(onboarding::loading_view(t))
+                .child(
+                    window_controls_bar(cx, focused, t)
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None),
+                );
         }
         Screen::Onboarding => {
-            root = root.child(onboarding::onboarding_view(s, t));
+            root = root
+                .child(onboarding::onboarding_view(s, t))
+                .child(
+                    window_controls_bar(cx, focused, t)
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None),
+                );
         }
         Screen::Locked => {
-            root = root.child(onboarding::lock_view(s, t));
+            root = root
+                .child(onboarding::lock_view(s, t))
+                .child(
+                    window_controls_bar(cx, focused, t)
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None),
+                );
         }
         Screen::DaemonError(err) => {
-            root = root.child(onboarding::daemon_error_view(err, t));
+            root = root
+                .child(onboarding::daemon_error_view(err, t))
+                .child(
+                    window_controls_bar(cx, focused, t)
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None),
+                );
         }
         Screen::Vault => {
             let show_sidebar = s.sidebar_open && w >= 780.0;
@@ -81,10 +103,20 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
 
             let mut columns = row().w_full().h_full();
             if show_sidebar {
-                columns = columns.child(sidebar::view(s, sb_w, t));
+                columns = columns.child(sidebar::view(
+                    s,
+                    sb_w,
+                    window_controls_bar(cx, focused, t),
+                    t,
+                ));
             }
             columns = columns
-                .child(list::view(s, list_w, t))
+                .child(list::view(
+                    s,
+                    list_w,
+                    (!show_sidebar).then(|| window_controls_bar(cx, focused, t)),
+                    t,
+                ))
                 .child(detail::view(s, t));
             root = root.child(columns);
         }
@@ -112,7 +144,7 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
         );
     }
 
-    root
+    full_size_window(cx, root, t)
 }
 
 #[cfg(test)]

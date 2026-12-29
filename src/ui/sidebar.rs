@@ -11,7 +11,7 @@ use crate::state::PasswordsApp;
 
 pub const SIDEBAR_W: f32 = 256.0;
 
-pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
+pub fn view(s: &PasswordsApp, width: f32, controls: El, t: Theme) -> El {
     let all_count = s.vault.credentials.len();
     let passkey_count = s.vault.passkeys.len();
     let codes_count = s.status.totp_count;
@@ -27,8 +27,9 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
 
     let header = row()
         .w_full()
-        .h(44.0)
+        .h(34.0)
         .px(14.0)
+        .pb(2.0)
         .center_y()
         .gap(8.0)
         .window_drag()
@@ -220,6 +221,7 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
         .w(width)
         .h_full()
         .pb(12.0)
+        .child(controls)
         .child(header)
         .child(
             col()

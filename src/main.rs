@@ -6,8 +6,8 @@ mod model;
 mod state;
 mod ui;
 
-use cupertino_kit::{Appearance, CupertinoAppExt, theme};
-use rune::{App, AppSpec, Key, KeyEvent, Titlebar, Tx, WindowPlacement};
+use cupertino_kit::{Appearance, CupertinoAppExt, full_size_titlebar, theme};
+use rune::{App, AppSpec, Key, KeyEvent, Tx, WindowPlacement};
 
 use model::Category;
 use state::{PasswordsApp, SavedPrefs, Screen};
@@ -75,7 +75,7 @@ fn main() {
     let mut app = App::new(spec)
         .cupertino_low_power()
         .transparent(true)
-        .titlebar(Titlebar::new(44.0).controls(true))
+        .titlebar(full_size_titlebar(44.0))
         .color_scheme(initial_scheme)
         .on_placement(on_placement)
         .on_focus(PasswordsApp::set_focus)
