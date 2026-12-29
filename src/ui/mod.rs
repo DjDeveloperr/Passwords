@@ -7,12 +7,13 @@ pub mod list;
 pub mod onboarding;
 pub mod sidebar;
 
-use cupertino_kit::{Theme, toast_capsule};
+use cupertino_kit::{CupertinoCxExt, Theme, toast_capsule};
 use rune::{Color, Cx, El, el, row};
 
 use crate::state::{PasswordsApp, Screen};
 
 pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
+    let zoom = cx.apply_system_scale();
     let dark = s.prefs.appearance.is_dark(cx.system_dark());
     let inactive = s.glass.clear_when_inactive(
         s.activity == cupertino_kit::WindowActivity::Focused,
@@ -32,13 +33,13 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
             Screen::Vault => {
                 if s.sidebar_open && w >= 780.0 {
                     let sb_w = (w * 0.22).clamp(228.0, sidebar::SIDEBAR_W);
-                    s.glass.sync_sidebar(w, h, sb_w, is_light);
+                    s.glass.sync_sidebar_zoomed(w, h, sb_w, zoom, is_light);
                 } else {
                     s.glass.clear();
                 }
             }
             Screen::Onboarding | Screen::Locked | Screen::Loading | Screen::DaemonError(_) => {
-                s.glass.sync_full_window(w, h, is_light);
+                s.glass.sync_full_window_zoomed(w, h, zoom, is_light);
             }
         }
     }
