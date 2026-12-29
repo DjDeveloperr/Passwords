@@ -10,12 +10,12 @@
 //! - Each decoded icon is classified once (`FullBleed`, `LightPlate`, `NeutralPlate`) so dark
 //!   brand marks stay crisp in Dark Mode while opaque square icons render full-bleed.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use cupertino_kit::media::ThumbnailCache;
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -36,35 +36,66 @@ pub struct CachedFavicon {
     pub backdrop: IconBackdrop,
 }
 
-struct DecodedFavicon {
-    host: String,
-    icon: Option<CachedFavicon>,
+const ICON_BUDGET: usize = 4 * 1024 * 1024;
+const MAX_PENDING: usize = 128;
+const BATCH_DELAY: Duration = Duration::from_millis(32);
+
+// Include the plate in the key so it is evicted with the pixels. Probe the three
+// possible variants with cheap Arc clones instead of maintaining a second map.
+type Host = Arc<str>;
+type Icons = ThumbnailCache<(Host, u8)>;
+const PLATES: [IconBackdrop; 3] = [
+    IconBackdrop::NeutralPlate,
+    IconBackdrop::FullBleed,
+    IconBackdrop::LightPlate,
+];
+
+fn lookup(icons: &mut Icons, host: &Host) -> Option<CachedFavicon> {
+    PLATES.into_iter().find_map(|backdrop| {
+        let pixels = icons
+            .get((host.clone(), backdrop as u8), MAX_ICON_PX)?
+            .clone();
+        Some(CachedFavicon { pixels, backdrop })
+    })
 }
 
-/// Manages in-memory Rune `Pixels`, on-disk PNG cache, and bounded background fetching.
+#[derive(Default)]
+struct Jobs {
+    waiting: VecDeque<Host>,
+    active: HashSet<Host>,
+    completed: Vec<(Host, Option<CachedFavicon>)>,
+    workers: usize,
+    wake_pending: bool,
+    generation: u64,
+}
+
+impl Jobs {
+    /// The first result owns the delayed wake. Other workers just add to the batch.
+    fn complete(&mut self, host: Host, icon: Option<CachedFavicon>) -> bool {
+        self.active.remove(&host);
+        self.completed.push((host, icon));
+        self.completed.len() == 1 && !std::mem::replace(&mut self.wake_pending, true)
+    }
+
+    fn finish_batch(&mut self) -> bool {
+        self.wake_pending = false;
+        !self.completed.is_empty()
+    }
+}
+
 pub struct FaviconStore {
     cache_dir: Option<PathBuf>,
-    icons: HashMap<String, Option<CachedFavicon>>,
-    queued: HashSet<String>,
-    queue: Arc<Mutex<VecDeque<String>>>,
-    active_workers: Arc<AtomicUsize>,
-    tx: Sender<DecodedFavicon>,
-    rx: Receiver<DecodedFavicon>,
+    icons: RefCell<Icons>,
+    jobs: Arc<Mutex<Jobs>>,
     waker: Option<Waker>,
 }
 
 impl FaviconStore {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel();
-        let cache_dir = dirs::cache_dir().map(|d| d.join("passwords").join("favicons"));
         Self {
-            cache_dir,
-            icons: HashMap::new(),
-            queued: HashSet::new(),
-            queue: Arc::new(Mutex::new(VecDeque::new())),
-            active_workers: Arc::new(AtomicUsize::new(0)),
-            tx,
-            rx,
+            cache_dir: dirs::cache_dir().map(|d| d.join("passwords/favicons")),
+            icons: RefCell::new(ThumbnailCache::new(ICON_BUDGET)),
+            jobs: Default::default(),
             waker: None,
         }
     }
@@ -73,116 +104,120 @@ impl FaviconStore {
         self.waker = Some(waker);
     }
 
-    /// Look up an already-loaded favicon for any raw URL or domain string.
-    pub fn get(&self, raw_domain: &str) -> Option<&CachedFavicon> {
+    pub fn get(&self, raw_domain: &str) -> Option<CachedFavicon> {
         let host = normalize_favicon_host(raw_domain)?;
-        self.icons.get(&host)?.as_ref()
+        lookup(&mut self.icons.borrow_mut(), &host.into())
     }
 
-    /// Drain newly decoded favicons from background workers. Returns `true` if any arrived.
+    pub fn trim_for_rest(&mut self) {
+        self.jobs.lock().unwrap().waiting.clear();
+        self.icons.get_mut().trim_for_rest();
+    }
+
+    pub fn clear(&mut self) {
+        // Reject late completions without starting a second pool after re-enabling.
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.generation = jobs.generation.wrapping_add(1);
+        jobs.waiting.clear();
+        jobs.active.clear();
+        jobs.completed.clear();
+        self.icons.get_mut().clear();
+    }
+
     pub fn drain(&mut self) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
         let mut changed = false;
-        while let Ok(res) = self.rx.try_recv() {
-            self.queued.remove(&res.host);
-            if res.icon.is_some() {
-                changed = true;
+        for (host, icon) in jobs.completed.drain(..) {
+            let icons = self.icons.get_mut();
+            if let Some(icon) = icon {
+                changed |= icons.insert((host, icon.backdrop as u8), MAX_ICON_PX, icon.pixels);
+            } else {
+                icons.mark_missing(
+                    (host, IconBackdrop::NeutralPlate as u8),
+                    MAX_ICON_PX,
+                    MISS_TTL,
+                );
             }
-            self.icons.insert(res.host, res.icon);
         }
         changed
     }
 
-    /// Ensure favicons are loaded (from disk cache immediately, or queued for background fetch
-    /// when `allow_network` is true).
-    pub fn prefetch<I, S>(&mut self, domains: I, allow_network: bool)
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let mut newly_queued = 0usize;
-        for raw in domains {
-            let Some(host) = normalize_favicon_host(raw.as_ref()) else {
-                continue;
-            };
-            if self.icons.contains_key(&host) || self.queued.contains(&host) {
-                continue;
-            }
-
-            if let Some(dir) = &self.cache_dir {
-                match read_disk_cache(dir, &host) {
-                    DiskLookup::Hit(icon) => {
-                        self.icons.insert(host, Some(icon));
-                        continue;
-                    }
-                    DiskLookup::Miss => {
-                        self.icons.insert(host, None);
-                        continue;
-                    }
-                    DiskLookup::Absent => {}
-                }
-            }
-
-            if !allow_network {
-                continue;
-            }
-
-            self.queued.insert(host.clone());
-            if let Ok(mut q) = self.queue.lock() {
-                q.push_back(host);
-                newly_queued += 1;
-            }
-        }
-
-        if newly_queued > 0 {
-            self.spawn_workers();
-        }
-    }
-
-    fn spawn_workers(&self) {
-        while self.active_workers.load(Ordering::Acquire) < MAX_WORKERS {
-            let has_work = self.queue.lock().map(|q| !q.is_empty()).unwrap_or(false);
-            if !has_work {
+    /// Replace stale scroll requests, keeping only the selected and visible hosts.
+    pub fn prefetch<'a>(&mut self, domains: impl Iterator<Item = &'a str>, allow_network: bool) {
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.waiting.clear();
+        let icons = self.icons.get_mut();
+        for host in domains.filter_map(normalize_favicon_host).map(Host::from) {
+            if jobs.waiting.len() + jobs.completed.len() + jobs.active.len() >= MAX_PENDING {
                 break;
             }
-            let prev = self.active_workers.fetch_add(1, Ordering::AcqRel);
-            if prev >= MAX_WORKERS {
-                self.active_workers.fetch_sub(1, Ordering::AcqRel);
-                break;
+            if lookup(icons, &host).is_none()
+                && !icons.is_missing(
+                    (host.clone(), IconBackdrop::NeutralPlate as u8),
+                    MAX_ICON_PX,
+                )
+                && !jobs.active.contains(&host)
+                && !jobs.waiting.contains(&host)
+                && !jobs.completed.iter().any(|(h, _)| h == &host)
+            {
+                jobs.waiting.push_back(host);
             }
+        }
+        let start = jobs.waiting.len().min(MAX_WORKERS - jobs.workers);
+        jobs.workers += start;
+        drop(jobs);
 
-            let queue = Arc::clone(&self.queue);
-            let active = Arc::clone(&self.active_workers);
-            let tx = self.tx.clone();
-            let waker = self.waker.clone();
+        for _ in 0..start {
+            let shared = self.jobs.clone();
             let cache_dir = self.cache_dir.clone();
-
+            let waker = self.waker.clone();
             std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(4))
-                    .connect_timeout(Duration::from_secs(3))
-                    .redirect(reqwest::redirect::Policy::limited(3))
-                    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15")
-                    .build()
-                    .ok();
-
+                let mut client = None;
                 loop {
-                    let host = match queue.lock().ok().and_then(|mut q| q.pop_front()) {
-                        Some(h) => h,
-                        None => break,
+                    let (host, generation) = {
+                        let mut jobs = shared.lock().unwrap();
+                        let Some(host) = jobs.waiting.pop_front() else {
+                            jobs.workers -= 1;
+                            return;
+                        };
+                        jobs.active.insert(host.clone());
+                        (host, jobs.generation)
                     };
-
-                    let icon = client
-                        .as_ref()
-                        .and_then(|c| fetch_and_cache_icon(c, cache_dir.as_deref(), &host));
-                    let _ = tx.send(DecodedFavicon { host, icon });
-                    if let Some(w) = &waker {
-                        w();
+                    let dir = cache_dir.as_deref();
+                    let icon = match dir.map(|d| read_disk_cache(d, &host)) {
+                        Some(DiskLookup::Hit(icon)) => Some(icon),
+                        Some(DiskLookup::Miss) => None,
+                        _ if allow_network => client
+                            .get_or_insert_with(http_client)
+                            .as_ref()
+                            .and_then(|c| fetch_and_cache_icon(c, dir, &host)),
+                        _ => None,
+                    };
+                    let notify = {
+                        let mut jobs = shared.lock().unwrap();
+                        jobs.generation == generation && jobs.complete(host, icon)
+                    };
+                    if notify {
+                        std::thread::sleep(BATCH_DELAY);
+                        let ready = shared.lock().unwrap().finish_batch();
+                        if ready && let Some(wake) = &waker {
+                            wake();
+                        }
                     }
                 }
-                active.fetch_sub(1, Ordering::AcqRel);
             });
         }
     }
+}
+
+fn http_client() -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15")
+        .build()
+        .ok()
 }
 
 /// Normalizes a domain/URL into a safe public hostname suitable for favicon lookup & caching.
@@ -372,6 +407,62 @@ fn save_disk_png(dir: &Path, host: &str, w: u32, h: u32, rgba: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completions_share_a_wake_until_drained_and_preserve_backdrops() {
+        let mut store = FaviconStore::new();
+        let mut jobs = store.jobs.lock().unwrap();
+        for i in 0..12 {
+            let icon = CachedFavicon {
+                pixels: Pixels::from_rgba(1, 1, vec![255; 4]),
+                backdrop: PLATES[i % PLATES.len()],
+            };
+            assert_eq!(
+                jobs.complete(format!("{i}.example.org").into(), Some(icon)),
+                i == 0
+            );
+        }
+        assert!(jobs.finish_batch());
+        drop(jobs);
+        assert!(store.drain());
+        assert!(!store.drain());
+        for i in 0..12 {
+            assert_eq!(
+                store.get(&format!("{i}.example.org")).unwrap().backdrop,
+                PLATES[i % PLATES.len()]
+            );
+        }
+        assert!(
+            store
+                .jobs
+                .lock()
+                .unwrap()
+                .complete("absent.example.org".into(), None)
+        );
+        assert!(!store.drain());
+        store.clear();
+        assert!(store.get("0.example.org").is_none());
+    }
+
+    #[test]
+    fn viewport_replaces_pending_requests_and_rest_cancels_them() {
+        let mut store = FaviconStore::new();
+        // Simulate a full pool to inspect queued work without disk or network I/O.
+        store.jobs.lock().unwrap().workers = MAX_WORKERS;
+        let hosts: Vec<_> = (0..500).map(|i| format!("{i}.example.org")).collect();
+        store.prefetch(hosts.iter().map(String::as_str), false);
+        assert_eq!(store.jobs.lock().unwrap().waiting.len(), MAX_PENDING);
+        store.prefetch(
+            ["example.org", "www.example.org", "localhost"].into_iter(),
+            false,
+        );
+        assert_eq!(
+            store.jobs.lock().unwrap().waiting,
+            [Host::from("example.org")]
+        );
+        store.trim_for_rest();
+        assert!(store.jobs.lock().unwrap().waiting.is_empty());
+    }
 
     #[test]
     fn normalize_host_filters_private_and_extracts_public() {

@@ -3,8 +3,8 @@
 use cupertino_kit::{
     Accent, Appearance, Theme, Tint, accent_btn, destructive_btn, divider_subtle,
     glass_over_compositor, ic, icon_btn, icons, inset_divider, label, label_trunc, label_wrap,
-    labeled_secret_field, labeled_text_field, modal_sheet, pill_badge, pin_fill, secondary_btn,
-    switch_control, theme,
+    labeled_secret_field, labeled_text_field, modal_sheet_dismiss, pill_badge, pin_fill,
+    secondary_btn, segmented_pill, switch_control, theme,
 };
 use rune::{Align, Color, Cursor, El, ScrollSpec, Tx, col, el, row};
 
@@ -277,7 +277,11 @@ pub fn onboarding_view(s: &PasswordsApp, t: Theme) -> El {
                 .radius(9.0)
                 .fill(t.red.alpha(0.14))
                 .child(ic(&icons::ALERT, 14.5, t.red))
-                .child(label_wrap(err.as_str(), theme::SMALL, t.red).grow(1.0).shrink()),
+                .child(
+                    label_wrap(err.as_str(), theme::SMALL, t.red)
+                        .grow(1.0)
+                        .shrink(),
+                ),
         );
     }
 
@@ -405,38 +409,32 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
             pill_badge("Insert Security Key to unlock", t.text2, 0.12)
         };
         inner = inner.child(
-            row()
-                .center_y()
-                .gap(6.0)
-                .child(key_pill)
-                .child(
-                    icon_btn(
-                        "lock-refresh-hw",
-                        &icons::REFRESH,
-                        12.5,
-                        t.text3,
-                        "Re-scan Security Keys",
-                        t,
-                    )
-                    .on_press(|s: &mut PasswordsApp| s.refresh_status()),
-                ),
+            row().center_y().gap(6.0).child(key_pill).child(
+                icon_btn(
+                    "lock-refresh-hw",
+                    &icons::REFRESH,
+                    12.5,
+                    t.text3,
+                    "Re-scan Security Keys",
+                    t,
+                )
+                .on_press(|s: &mut PasswordsApp| s.refresh_status()),
+            ),
         );
     }
 
     // Inline FIDO2 PIN input when the connected YubiKey requires PIN / UV
     if s.unlock_pin_required {
-        inner = inner.child(
-            el().w_full().child(labeled_secret_field(
-                "lock-fido-pin",
-                "lock-fido-pin-in",
-                "Security Key PIN",
-                "Enter FIDO2 PIN",
-                &s.unlock_pin,
-                |s: &mut PasswordsApp| &mut s.unlock_pin,
-                Some(|s: &mut PasswordsApp, _tx: &mut Tx| s.trigger_unlock_with("security_key")),
-                t,
-            )),
-        );
+        inner = inner.child(el().w_full().child(labeled_secret_field(
+            "lock-fido-pin",
+            "lock-fido-pin-in",
+            "Security Key PIN",
+            "Enter FIDO2 PIN",
+            &s.unlock_pin,
+            |s: &mut PasswordsApp| &mut s.unlock_pin,
+            Some(|s: &mut PasswordsApp, _tx: &mut Tx| s.trigger_unlock_with("security_key")),
+            t,
+        )));
     }
 
     let primary_m = primary_method;
@@ -492,7 +490,11 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
                 .radius(9.0)
                 .fill(t.red.alpha(0.14))
                 .child(ic(&icons::ALERT, 14.5, t.red))
-                .child(label_wrap(err.as_str(), theme::SMALL, t.red).grow(1.0).shrink()),
+                .child(
+                    label_wrap(err.as_str(), theme::SMALL, t.red)
+                        .grow(1.0)
+                        .shrink(),
+                ),
         );
     }
 
@@ -537,7 +539,11 @@ pub fn loading_view(t: Theme) -> El {
                         .fill(t.accent)
                         .child(ic(&icons::KEY, 23.0, Color::WHITE)),
                 )
-                .child(label("Connecting to iCloud Keychain…", theme::BODY, t.text2)),
+                .child(label(
+                    "Connecting to iCloud Keychain…",
+                    theme::BODY,
+                    t.text2,
+                )),
         )
 }
 
@@ -559,13 +565,10 @@ pub fn daemon_error_view(err: &str, t: Theme) -> El {
         .child(label("Keychain Daemon Unavailable", theme::TITLE2, t.text))
         .child(label_wrap(err, theme::BODY, t.text2).align(Align::Center))
         .child(
-            row()
-                .pt(6.0)
-                .gap(10.0)
-                .child(
-                    accent_btn("err-retry", Some(&icons::REFRESH), "Retry", t)
-                        .on_press(|s: &mut PasswordsApp| s.boot()),
-                ),
+            row().pt(6.0).gap(10.0).child(
+                accent_btn("err-retry", Some(&icons::REFRESH), "Retry", t)
+                    .on_press(|s: &mut PasswordsApp| s.boot()),
+            ),
         );
 
     pin_fill(el().key("err-root"))
@@ -585,36 +588,31 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
         .justify_between()
         .child(label("Settings", theme::TITLE2, t.text))
         .child(
-            icon_btn("set-close", &icons::CLOSE, 14.0, t.text2, "Close Settings", t)
-                .on_press(|s: &mut PasswordsApp| s.close_settings()),
+            icon_btn(
+                "set-close",
+                &icons::CLOSE,
+                14.0,
+                t.text2,
+                "Close Settings",
+                t,
+            )
+            .on_press(|s: &mut PasswordsApp| s.close_settings()),
         );
 
-    // Appearance segmented pills
-    let appearance_seg = row()
-        .gap(4.0)
-        .px(3.0)
-        .py(3.0)
-        .radius(8.0)
-        .fill(t.surface_alt)
-        .border(t.hair, t.sep_subtle)
-        .child(seg_pill("System", s.prefs.appearance == Appearance::System, t).on_press(
-            |s: &mut PasswordsApp| {
-                s.prefs.appearance = Appearance::System;
-                s.prefs_dirty = true;
-            },
-        ))
-        .child(seg_pill("Dark", s.prefs.appearance == Appearance::Dark, t).on_press(
-            |s: &mut PasswordsApp| {
-                s.prefs.appearance = Appearance::Dark;
-                s.prefs_dirty = true;
-            },
-        ))
-        .child(seg_pill("Light", s.prefs.appearance == Appearance::Light, t).on_press(
-            |s: &mut PasswordsApp| {
-                s.prefs.appearance = Appearance::Light;
-                s.prefs_dirty = true;
-            },
-        ));
+    const APPEARANCES: [Appearance; 3] = [Appearance::System, Appearance::Dark, Appearance::Light];
+    let appearance_seg = segmented_pill(
+        "set-appearance",
+        &["System", "Dark", "Light"],
+        APPEARANCES
+            .iter()
+            .position(|a| *a == s.prefs.appearance)
+            .unwrap_or_default(),
+        |s: &mut PasswordsApp, i| {
+            s.prefs.appearance = APPEARANCES[i];
+            s.prefs_changed();
+        },
+        t,
+    );
 
     // Accent swatches
     let mut swatches = row().gap(8.0).center_y();
@@ -635,30 +633,33 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                 .label(name)
                 .on_press(move |s: &mut PasswordsApp| {
                     s.prefs.accent = acc;
-                    s.prefs_dirty = true;
+                    s.prefs_changed();
                 }),
         );
     }
 
-    let sync_intervals: &[(u32, &str)] = &[(0, "Off"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "1h")];
-    let mut sync_pills = row().gap(4.0);
-    for &(mins, lbl) in sync_intervals {
-        let active = s.status.auto_sync_minutes == mins;
-        sync_pills = sync_pills.child(
-            seg_pill(lbl, active, t)
-                .on_press(move |s: &mut PasswordsApp| s.update_daemon_config(None, Some(mins), None)),
-        );
-    }
-
-    let lock_intervals: &[(u32, &str)] = &[(0, "Off"), (5, "5m"), (15, "15m"), (30, "30m")];
-    let mut lock_pills = row().gap(4.0);
-    for &(mins, lbl) in lock_intervals {
-        let active = s.status.idle_lock_minutes == mins;
-        lock_pills = lock_pills.child(
-            seg_pill(lbl, active, t)
-                .on_press(move |s: &mut PasswordsApp| s.update_daemon_config(None, None, Some(mins))),
-        );
-    }
+    const MINUTES: [u32; 5] = [0, 5, 15, 30, 60];
+    const LABELS: [&str; 5] = ["Off", "5m", "15m", "30m", "1h"];
+    let selected = |mins| {
+        MINUTES
+            .iter()
+            .position(|&m| m == mins)
+            .unwrap_or(usize::MAX)
+    };
+    let sync_pills = segmented_pill(
+        "set-sync",
+        &LABELS,
+        selected(s.status.auto_sync_minutes),
+        |s: &mut PasswordsApp, i| s.update_daemon_config(None, Some(MINUTES[i]), None),
+        t,
+    );
+    let lock_pills = segmented_pill(
+        "set-lock",
+        &LABELS[..4],
+        selected(s.status.idle_lock_minutes),
+        |s: &mut PasswordsApp, i| s.update_daemon_config(None, None, Some(MINUTES[i])),
+        t,
+    );
 
     // ── Touch ID & Hardware Security Keys (YubiKey / FIDO2) ─────────────────
     let touch_sub = if !s.status.touch_id_detail.is_empty() {
@@ -761,7 +762,11 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
         for k in &s.status.security_keys {
             let key_id = k.id.clone();
             let meta = if k.last_used_at > 0 {
-                format!("{} · Last used {}", k.product_name, format_relative_ts(k.last_used_at))
+                format!(
+                    "{} · Last used {}",
+                    k.product_name,
+                    format_relative_ts(k.last_used_at)
+                )
             } else if !k.product_name.is_empty() {
                 k.product_name.clone()
             } else {
@@ -799,7 +804,9 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                             t,
                         )
                         .disabled(s.fido2_busy)
-                        .on_press(move |s: &mut PasswordsApp| s.remove_security_key(key_id.clone())),
+                        .on_press(move |s: &mut PasswordsApp| {
+                            s.remove_security_key(key_id.clone())
+                        }),
                     ),
             );
         }
@@ -894,14 +901,21 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                 .radius(8.0)
                 .fill(t.red.alpha(0.14))
                 .child(ic(&icons::ALERT, 13.5, t.red))
-                .child(label_wrap(err.as_str(), theme::CAPTION, t.red).grow(1.0).shrink()),
+                .child(
+                    label_wrap(err.as_str(), theme::CAPTION, t.red)
+                        .grow(1.0)
+                        .shrink(),
+                ),
         );
     }
 
     let has_hw_unlock = s.status.touch_id_ready() || s.status.security_key_ready();
 
     let sec_label = if s.status.hardware_backed {
-        format!("Hardware-backed ({})", s.status.security_backend.to_uppercase())
+        format!(
+            "Hardware-backed ({})",
+            s.status.security_backend.to_uppercase()
+        )
     } else if !s.status.security_backend.is_empty() {
         format!("Encrypted ({})", s.status.security_backend)
     } else {
@@ -913,7 +927,11 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(label("Sign out and clear local vault?", theme::SMALL_STRONG, t.red))
+            .child(label(
+                "Sign out and clear local vault?",
+                theme::SMALL_STRONG,
+                t.red,
+            ))
             .child(
                 row()
                     .gap(8.0)
@@ -986,16 +1004,15 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                     col()
                         .gap(1.0)
                         .child(label("Website Icons", theme::BODY, t.text))
-                        .child(label("Fetch and cache site favicons", theme::CAPTION, t.text3)),
+                        .child(label(
+                            "Fetch and cache site favicons",
+                            theme::CAPTION,
+                            t.text3,
+                        )),
                 )
                 .child(
-                    switch_control(
-                        "set-favicons",
-                        s.prefs.show_favicons,
-                        "Website Icons",
-                        t,
-                    )
-                    .on_press(|s: &mut PasswordsApp| s.toggle_favicons()),
+                    switch_control("set-favicons", s.prefs.show_favicons, "Website Icons", t)
+                        .on_press(|s: &mut PasswordsApp| s.toggle_favicons()),
                 ),
         )
         .child(divider_subtle(t))
@@ -1008,7 +1025,11 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                     col()
                         .gap(1.0)
                         .child(label("Require Authentication", theme::BODY, t.text))
-                        .child(label("Prompt before viewing passwords", theme::CAPTION, t.text3)),
+                        .child(label(
+                            "Prompt before viewing passwords",
+                            theme::CAPTION,
+                            t.text3,
+                        )),
                 )
                 .child(
                     switch_control(
@@ -1113,6 +1134,69 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
+                .gap(8.0)
+                .child(
+                    row()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .center_y()
+                        .gap(8.0)
+                        .child(ic(&icons::GLOBE, 14.5, t.accent_text))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(label("Chrome & Firefox Extensions", theme::BODY, t.text))
+                                .child(label_trunc(
+                                    "Chrome, Brave, Vivaldi, Edge, Firefox, LibreWolf, Zen",
+                                    theme::CAPTION,
+                                    t.text3,
+                                )),
+                        ),
+                )
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(pill_badge(
+                            if s.browser_hosts_installed {
+                                "Hosts Ready"
+                            } else {
+                                "Not Installed"
+                            },
+                            if s.browser_hosts_installed {
+                                t.green
+                            } else {
+                                t.orange
+                            },
+                            0.15,
+                        ))
+                        .child(
+                            secondary_btn(
+                                "set-install-hosts",
+                                None,
+                                if s.browser_hosts_busy {
+                                    "Installing…"
+                                } else if s.browser_hosts_installed {
+                                    "Refresh"
+                                } else {
+                                    "Install"
+                                },
+                                t,
+                            )
+                            .disabled(s.browser_hosts_busy)
+                            .on_press(|s: &mut PasswordsApp| s.install_browser_hosts()),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
                 .child(
                     row()
                         .center_y()
@@ -1140,32 +1224,11 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
         .child(divider_subtle(t))
         .child(signout_row);
 
-    modal_sheet("settings-modal", 480.0, content, t)
-}
-
-fn seg_pill(title: &str, active: bool, t: Theme) -> El {
-    el().key(format!("seg-{title}"))
-        .h(24.0)
-        .px(9.0)
-        .center()
-        .radius(6.0)
-        .continuous_corners()
-        .fill(if active {
-            t.seg_active
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if active { t.seg_active } else { t.hover })
-        .cursor(Cursor::Pointer)
-        .role("tab")
-        .a11y_selected(active)
-        .child(label(
-            title,
-            if active {
-                theme::SMALL_STRONG
-            } else {
-                theme::SMALL
-            },
-            if active { t.text } else { t.text2 },
-        ))
+    modal_sheet_dismiss(
+        "settings-modal",
+        480.0,
+        content,
+        t,
+        PasswordsApp::close_settings,
+    )
 }

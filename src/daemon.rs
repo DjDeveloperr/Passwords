@@ -98,7 +98,12 @@ pub fn ensure_daemon_running() -> Result<(), String> {
         return Ok(());
     }
     let _ = Command::new("systemctl")
-        .args(["--user", "start", "anisette-rs.service", "icp-orion-daemon.service"])
+        .args([
+            "--user",
+            "start",
+            "anisette-rs.service",
+            "icp-orion-daemon.service",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -508,7 +513,10 @@ pub fn update_password(
     let mut payload = serde_json::Map::new();
     payload.insert("op".into(), Value::String("update_password".into()));
     payload.insert("uuid".into(), Value::String(uuid.to_owned()));
-    payload.insert("expected_etag".into(), Value::String(expected_etag.to_owned()));
+    payload.insert(
+        "expected_etag".into(),
+        Value::String(expected_etag.to_owned()),
+    );
     payload.insert("domain".into(), Value::String(domain.to_owned()));
     payload.insert("username".into(), Value::String(username.to_owned()));
     payload.insert("password".into(), Value::String(password.to_owned()));
@@ -658,6 +666,68 @@ pub fn cirrus_binary() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Checks if Chrome & Firefox Native Messaging Host manifests are installed.
+pub fn browser_hosts_installed() -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let host_file = "org.aurorasilicon.passwords.json";
+    let chrome_ok = [
+        ".config/google-chrome/NativeMessagingHosts",
+        ".config/chromium/NativeMessagingHosts",
+        ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+        ".config/vivaldi/NativeMessagingHosts",
+        ".config/microsoft-edge/NativeMessagingHosts",
+    ]
+    .iter()
+    .any(|rel| home.join(rel).join(host_file).is_file());
+    let firefox_ok = [
+        ".mozilla/native-messaging-hosts",
+        ".librewolf/native-messaging-hosts",
+        ".zen/native-messaging-hosts",
+    ]
+    .iter()
+    .any(|rel| home.join(rel).join(host_file).is_file());
+    chrome_ok && firefox_ok
+}
+
+/// Installs/refreshes Chrome & Firefox Native Messaging Host manifests via `icp-keychaind`.
+pub fn install_browser_hosts() -> Result<(), String> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("icp-keychaind"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join(".local/bin/icp-keychaind"));
+    }
+    for dir in env::var("PATH").unwrap_or_default().split(':') {
+        candidates.push(Path::new(dir).join("icp-keychaind"));
+    }
+
+    let bin = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "icp-keychaind binary not found".to_string())?;
+
+    let out = Command::new(bin)
+        .arg("install-browser-hosts")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to run icp-keychaind: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "install-browser-hosts failed".into()
+        } else {
+            err
+        })
+    }
 }
 
 /// Opens a website URL in Cirrus (preferred) or falls back to `xdg-open`.

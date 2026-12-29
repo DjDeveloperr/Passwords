@@ -14,11 +14,11 @@ pub const SIDEBAR_W: f32 = 256.0;
 pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
     let all_count = s.vault.credentials.len();
     let passkey_count = s.vault.passkeys.len();
-    let codes_count = s.vault.credentials.iter().filter(|c| c.has_totp).count();
+    let codes_count = s.status.totp_count;
     let wifi_count = s.vault.wifi.len();
     let security_count = s.security.issue_count;
 
-    let groups = s.vault.shared_groups();
+    let groups = &s.shared_groups;
     let codes_tile_color = if t.dark {
         Color::srgb(0x1498AE)
     } else {
@@ -104,22 +104,17 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
                 ),
         )
         .child(
-            security_banner_tile(
-                security_count,
-                s.category == Category::Security,
-                t,
-            )
-            .on_press(|s: &mut PasswordsApp| s.select_category(Category::Security)),
+            security_banner_tile(security_count, s.category == Category::Security, t)
+                .on_press(|s: &mut PasswordsApp| s.select_category(Category::Security)),
         );
 
     let mut groups_col = col().w_full().gap(2.0);
     if !groups.is_empty() {
-        groups_col = groups_col.child(
-            el().pt(14.0)
-                .pb(5.0)
-                .px(6.0)
-                .child(label("SHARED GROUPS", theme::SECTION_LABEL, t.text3)),
-        );
+        groups_col = groups_col.child(el().pt(14.0).pb(5.0).px(6.0).child(label(
+            "SHARED GROUPS",
+            theme::SECTION_LABEL,
+            t.text3,
+        )));
         for (name, count) in groups {
             let active = s.category == Category::Group(name.clone());
             let target = name.clone();
@@ -177,53 +172,49 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
         "iCloud Keychain".to_owned()
     };
 
-    let footer = col()
-        .w_full()
-        .gap(8.0)
-        .child(divider_subtle(t))
-        .child(
-            row()
-                .w_full()
-                .px(4.0)
-                .center_y()
-                .gap(8.0)
-                .child(ic(
-                    if s.status.hardware_backed {
-                        &icons::SHIELD_CHECK
-                    } else {
-                        &icons::CLOUD
-                    },
+    let footer = col().w_full().gap(8.0).child(divider_subtle(t)).child(
+        row()
+            .w_full()
+            .px(4.0)
+            .center_y()
+            .gap(8.0)
+            .child(ic(
+                if s.status.hardware_backed {
+                    &icons::SHIELD_CHECK
+                } else {
+                    &icons::CLOUD
+                },
+                14.5,
+                if s.syncing { t.accent_text } else { t.green },
+            ))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(label_trunc(
+                        if s.status.account.is_empty() {
+                            "iCloud Keychain"
+                        } else {
+                            s.status.account.as_str()
+                        },
+                        theme::SMALL_STRONG,
+                        t.text,
+                    ))
+                    .child(label_trunc(sync_subtitle, theme::CAPTION, t.text3)),
+            )
+            .child(
+                icon_btn(
+                    "sb-settings",
+                    &icons::SETTINGS,
                     14.5,
-                    if s.syncing { t.accent_text } else { t.green },
-                ))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .child(label_trunc(
-                            if s.status.account.is_empty() {
-                                "iCloud Keychain"
-                            } else {
-                                s.status.account.as_str()
-                            },
-                            theme::SMALL_STRONG,
-                            t.text,
-                        ))
-                        .child(label_trunc(sync_subtitle, theme::CAPTION, t.text3)),
+                    t.text2,
+                    "Settings (Ctrl+,)",
+                    t,
                 )
-                .child(
-                    icon_btn(
-                        "sb-settings",
-                        &icons::SETTINGS,
-                        14.5,
-                        t.text2,
-                        "Settings (Ctrl+,)",
-                        t,
-                    )
-                    .on_press(|s: &mut PasswordsApp| s.open_settings()),
-                ),
-        );
+                .on_press(|s: &mut PasswordsApp| s.open_settings()),
+            ),
+    );
 
     let body = col()
         .w(width)

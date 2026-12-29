@@ -1,3 +1,5 @@
 /target
+/browser-extension/dist
 *.png
 !assets/*.png
+!browser-extension/icons/*.png

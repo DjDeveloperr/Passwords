@@ -1,10 +1,16 @@
 //! Central application state, non-blocking daemon workers, live TOTP rollover, and persistence.
 
+mod list;
+mod timing;
+
+use list::ListCache;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+use timing::{SaveDeadline, TotpSchedule};
 
-use cupertino_kit::{Accent, Appearance, LibGlassBridge, ToastKind};
+use cupertino_kit::{Accent, Appearance, LibGlassBridge, ToastKind, WindowActivity};
 use rune::edit::SecretInput;
 use rune::{SecretCopy, TextEdit, Tx, Waker};
 use serde::{Deserialize, Serialize};
@@ -126,7 +132,7 @@ pub enum BgEvent {
     BootStatus(Result<DaemonStatus, String>),
     StatusRefreshed(Result<DaemonStatus, String>),
     VaultLoaded(Result<VaultData, VaultLoadError>),
-    TotpRefreshed(Result<Vec<TotpCodeUpdate>, String>),
+    TotpRefreshed(u64, Result<Vec<TotpCodeUpdate>, String>),
     SyncFinished(Result<DaemonStatus, String>),
     AuthFinished(Result<AuthSuccessInfo, AuthErrorInfo>),
     LockFinished(Result<DaemonStatus, String>),
@@ -139,18 +145,25 @@ pub enum BgEvent {
     PasswordUpdated(Result<CredentialItem, String>),
     PasswordDeleted(Result<String, String>),
     PasskeyDeleted(Result<String, String>),
+    BrowserHostsInstalled(Result<(), String>),
 }
 
 pub struct PasswordsApp {
     pub mock: bool,
     pub prefs: SavedPrefs,
-    pub prefs_dirty: bool,
+    prefs_save: SaveDeadline,
     pub cirrus_installed: bool,
+    pub browser_hosts_installed: bool,
+    pub browser_hosts_busy: bool,
 
     pub screen: Screen,
     pub status: DaemonStatus,
     pub vault: VaultData,
     pub security: SecurityReport,
+    pub shared_groups: Vec<(String, usize)>,
+    pub vault_revision: u64,
+    list_cache: ListCache,
+    visible_rows: Range<usize>,
 
     pub category: Category,
     pub search: TextEdit,
@@ -206,7 +219,8 @@ pub struct PasswordsApp {
 
     // Sync & TOTP refresh state
     pub syncing: bool,
-    pub totp_refresh_in_flight: bool,
+    totp: TotpSchedule,
+    pub detail_code: rune::RetainedRegion,
     pub last_totp_tick_sec: i64,
     pub now_unix: f64,
 
@@ -217,7 +231,8 @@ pub struct PasswordsApp {
     // Compositor & redraw state
     pub glass: LibGlassBridge,
     pub dirty: bool,
-    pub window_visible: bool,
+    pub activity: WindowActivity,
+    focused: bool,
     pub favicons: FaviconStore,
 
     // Background worker channel
@@ -230,17 +245,24 @@ impl PasswordsApp {
     pub fn new(mock: bool, prefs: SavedPrefs, force_onboarding: bool) -> Self {
         let (tx_bg, rx_bg) = mpsc::channel();
         let cirrus_installed = daemon::cirrus_binary().is_some();
+        let browser_hosts_installed = daemon::browser_hosts_installed();
         let now_unix = unix_now_f64();
 
         let mut app = Self {
             mock,
             prefs,
-            prefs_dirty: false,
+            prefs_save: SaveDeadline::default(),
             cirrus_installed,
+            browser_hosts_installed,
+            browser_hosts_busy: false,
             screen: Screen::Loading,
             status: DaemonStatus::default(),
             vault: VaultData::default(),
             security: SecurityReport::default(),
+            shared_groups: Vec::new(),
+            vault_revision: 0,
+            list_cache: ListCache::default(),
+            visible_rows: 0..0,
             category: Category::All,
             search: TextEdit::default(),
             selected: None,
@@ -283,14 +305,16 @@ impl PasswordsApp {
             delete_busy: false,
             delete_error: None,
             syncing: false,
-            totp_refresh_in_flight: false,
+            totp: TotpSchedule::default(),
+            detail_code: rune::RetainedRegion::new(),
             last_totp_tick_sec: now_unix as i64,
             now_unix,
             toast: None,
             active_secret_copy: None,
             glass: LibGlassBridge::open(1),
             dirty: true,
-            window_visible: true,
+            activity: WindowActivity::Focused,
+            focused: true,
             favicons: FaviconStore::new(),
             tx_bg,
             rx_bg,
@@ -300,15 +324,14 @@ impl PasswordsApp {
         if mock {
             let (st, vault) = mock_vault_and_status();
             app.status = st;
-            app.security = SecurityReport::analyze(&vault.credentials);
             app.vault = vault;
+            app.recompute_vault_stats();
             app.screen = if force_onboarding {
                 Screen::Onboarding
             } else {
                 Screen::Vault
             };
             app.ensure_valid_selection();
-            app.prefetch_vault_favicons();
         }
         app
     }
@@ -318,19 +341,44 @@ impl PasswordsApp {
         self.waker = Some(waker);
     }
 
+    pub fn set_focus(&mut self, focused: bool, tx: &mut Tx) {
+        self.focused = focused;
+        self.set_visible(self.activity.is_visible(), tx);
+    }
+
     pub fn set_visible(&mut self, visible: bool, tx: &mut Tx) {
-        if self.window_visible == visible {
-            return;
-        }
-        self.window_visible = visible;
+        let was_visible = self.activity.is_visible();
+        self.activity = match (visible, self.focused) {
+            (false, _) => WindowActivity::Hidden,
+            (true, true) => WindowActivity::Focused,
+            (true, false) => WindowActivity::Unfocused,
+        };
+        self.glass
+            .clear_when_inactive(visible && self.focused, false);
         if visible {
             self.now_unix = unix_now_f64();
             self.dirty = true;
+            if !was_visible {
+                self.request_visible_icons();
+            }
             tx.wake_after(Duration::from_millis(16));
+        } else {
+            self.favicons.trim_for_rest();
         }
     }
 
-    pub fn favicon_for(&self, domain: &str) -> Option<&CachedFavicon> {
+    pub fn on_rest(&mut self, _: &mut Tx) -> bool {
+        // Rune also rests a visible window after ten quiet seconds.
+        if !self.activity.is_visible() {
+            self.activity = WindowActivity::Sleeping;
+        }
+        self.glass
+            .clear_when_inactive(self.activity == WindowActivity::Focused, false);
+        self.favicons.trim_for_rest();
+        false
+    }
+
+    pub fn favicon_for(&self, domain: &str) -> Option<CachedFavicon> {
         if !self.prefs.show_favicons {
             return None;
         }
@@ -339,33 +387,13 @@ impl PasswordsApp {
 
     pub fn toggle_favicons(&mut self) {
         self.prefs.show_favicons = !self.prefs.show_favicons;
-        self.prefs_dirty = true;
+        self.prefs_changed();
         self.dirty = true;
         if self.prefs.show_favicons {
-            self.prefetch_vault_favicons();
+            self.request_visible_icons();
+        } else {
+            self.favicons.clear();
         }
-    }
-
-    pub fn prefetch_vault_favicons(&mut self) {
-        if !self.prefs.show_favicons {
-            return;
-        }
-        let allow_network = !rune::is_headless();
-        let domains: Vec<String> = self
-            .vault
-            .credentials
-            .iter()
-            .map(|c| {
-                let h = c.clean_host();
-                if h.is_empty() {
-                    c.domain.clone()
-                } else {
-                    h.to_owned()
-                }
-            })
-            .chain(self.vault.passkeys.iter().map(|p| p.rp_id.clone()))
-            .collect();
-        self.favicons.prefetch(domains, allow_network);
     }
 
     pub fn boot(&mut self) {
@@ -428,6 +456,7 @@ impl PasswordsApp {
     pub fn select_item(&mut self, item: SelectedItem) {
         if self.selected.as_ref() != Some(&item) {
             self.selected = Some(item);
+            self.request_visible_icons();
             self.password_revealed = false;
             self.wifi_password_revealed = false;
             self.dirty = true;
@@ -436,128 +465,8 @@ impl PasswordsApp {
 
     pub fn cycle_sort(&mut self) {
         self.prefs.sort = self.prefs.sort.next();
-        self.prefs_dirty = true;
+        self.prefs_changed();
         self.dirty = true;
-    }
-
-    /// Returns ordered indices matching the active category + search query.
-    pub fn visible_items(&self) -> Vec<SelectedItem> {
-        let q = self.search.text.trim().to_lowercase();
-        match &self.category {
-            Category::Passkeys => {
-                let mut idx: Vec<usize> = self
-                    .vault
-                    .passkeys
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| {
-                        q.is_empty()
-                            || p.rp_id.to_lowercase().contains(&q)
-                            || p.user_name.to_lowercase().contains(&q)
-                            || p.display_name.to_lowercase().contains(&q)
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                idx.sort_by(|&a, &b| {
-                    let pa = &self.vault.passkeys[a];
-                    let pb = &self.vault.passkeys[b];
-                    match self.prefs.sort {
-                        SortMode::Alphabetical => pa
-                            .rp_id
-                            .to_lowercase()
-                            .cmp(&pb.rp_id.to_lowercase())
-                            .then_with(|| pa.user_name.cmp(&pb.user_name)),
-                        SortMode::RecentlyUsed | SortMode::Modified => {
-                            pb.mdat.total_cmp(&pa.mdat)
-                        }
-                    }
-                });
-                idx.into_iter().map(SelectedItem::Passkey).collect()
-            }
-            Category::Wifi => {
-                let mut idx: Vec<usize> = self
-                    .vault
-                    .wifi
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| {
-                        q.is_empty()
-                            || w.display_name().to_lowercase().contains(&q)
-                            || w.notes.to_lowercase().contains(&q)
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                idx.sort_by(|&a, &b| {
-                    let wa = &self.vault.wifi[a];
-                    let wb = &self.vault.wifi[b];
-                    match self.prefs.sort {
-                        SortMode::Alphabetical => wa
-                            .display_name()
-                            .to_lowercase()
-                            .cmp(&wb.display_name().to_lowercase()),
-                        SortMode::RecentlyUsed | SortMode::Modified => {
-                            wb.mdat.total_cmp(&wa.mdat)
-                        }
-                    }
-                });
-                idx.into_iter().map(SelectedItem::Wifi).collect()
-            }
-            Category::All | Category::Codes | Category::Security | Category::Group(_) => {
-                let mut idx: Vec<usize> = self
-                    .vault
-                    .credentials
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, c)| {
-                        let cat_ok = match &self.category {
-                            Category::All => true,
-                            Category::Codes => c.has_totp,
-                            Category::Security => self
-                                .security
-                                .by_index
-                                .get(*i)
-                                .is_some_and(|f| f.has_issue()),
-                            Category::Group(g) => c.group.trim() == g.as_str(),
-                            _ => false,
-                        };
-                        if !cat_ok {
-                            return false;
-                        }
-                        if q.is_empty() {
-                            return true;
-                        }
-                        c.title.to_lowercase().contains(&q)
-                            || c.domain.to_lowercase().contains(&q)
-                            || c.username.to_lowercase().contains(&q)
-                            || c.notes.to_lowercase().contains(&q)
-                            || c.group.to_lowercase().contains(&q)
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-
-                idx.sort_by(|&a, &b| {
-                    let ca = &self.vault.credentials[a];
-                    let cb = &self.vault.credentials[b];
-                    match self.prefs.sort {
-                        SortMode::Alphabetical => ca
-                            .display_title()
-                            .to_lowercase()
-                            .cmp(&cb.display_title().to_lowercase())
-                            .then_with(|| ca.username.to_lowercase().cmp(&cb.username.to_lowercase())),
-                        SortMode::RecentlyUsed => cb
-                            .recency()
-                            .total_cmp(&ca.recency())
-                            .then_with(|| ca.display_title().cmp(&cb.display_title())),
-                        SortMode::Modified => cb
-                            .mdat
-                            .total_cmp(&ca.mdat)
-                            .then_with(|| ca.display_title().cmp(&cb.display_title())),
-                    }
-                });
-
-                idx.into_iter().map(SelectedItem::Credential).collect()
-            }
-        }
     }
 
     pub fn ensure_valid_selection(&mut self) {
@@ -567,7 +476,7 @@ impl PasswordsApp {
         {
             return;
         }
-        self.selected = items.into_iter().next();
+        self.selected = items.first().cloned();
     }
 
     pub fn step_selection(&mut self, delta: isize) {
@@ -606,6 +515,25 @@ impl PasswordsApp {
         self.spawn_bg(|tx| {
             let res = daemon::load_vault();
             let _ = tx.send(BgEvent::VaultLoaded(res));
+        });
+    }
+
+    pub fn install_browser_hosts(&mut self) {
+        if self.browser_hosts_busy {
+            return;
+        }
+        if self.mock {
+            self.browser_hosts_installed = true;
+            self.show_toast(
+                "Browser Native Messaging hosts installed",
+                ToastKind::Success,
+            );
+            return;
+        }
+        self.browser_hosts_busy = true;
+        self.spawn_bg(|tx| {
+            let res = daemon::install_browser_hosts();
+            let _ = tx.send(BgEvent::BrowserHostsInstalled(res));
         });
     }
 
@@ -809,19 +737,21 @@ impl PasswordsApp {
         if self.mock {
             let now = unix_now_f64() as i64;
             let idx = self.status.security_keys.len() + 1;
-            self.status.security_keys.push(crate::model::SecurityKeyInfo {
-                id: format!("mock-key-{idx}"),
-                label: if label.is_empty() {
-                    format!("YubiKey #{idx}")
-                } else {
-                    label
-                },
-                product_name: "YubiKey 5 Series".into(),
-                aaguid: String::new(),
-                added_at: now,
-                last_used_at: now,
-                requires_uv: false,
-            });
+            self.status
+                .security_keys
+                .push(crate::model::SecurityKeyInfo {
+                    id: format!("mock-key-{idx}"),
+                    label: if label.is_empty() {
+                        format!("YubiKey #{idx}")
+                    } else {
+                        label
+                    },
+                    product_name: "YubiKey 5 Series".into(),
+                    aaguid: String::new(),
+                    added_at: now,
+                    last_used_at: now,
+                    requires_uv: false,
+                });
             self.fido2_adding = false;
             self.fido2_pin.clear();
             self.show_toast("Security Key Enrolled", ToastKind::Success);
@@ -866,7 +796,8 @@ impl PasswordsApp {
         let apple_id = self.apple_id.text.trim().to_owned();
         let password = self.apple_password.expose_secret(|s| s.to_owned());
         if apple_id.is_empty() || password.is_empty() {
-            self.onboarding_error = Some("Enter both your Apple Account email and password.".into());
+            self.onboarding_error =
+                Some("Enter both your Apple Account email and password.".into());
             self.dirty = true;
             return;
         }
@@ -934,7 +865,8 @@ impl PasswordsApp {
         }
         let passcode = self.device_passcode.expose_secret(|s| s.to_owned());
         if passcode.is_empty() {
-            self.onboarding_error = Some("Enter the passcode for the selected Apple device.".into());
+            self.onboarding_error =
+                Some("Enter the passcode for the selected Apple device.".into());
             self.dirty = true;
             return;
         }
@@ -976,8 +908,7 @@ impl PasswordsApp {
         self.confirm_signout = false;
         self.editor_open = false;
         self.delete_target = None;
-        self.vault = VaultData::default();
-        self.security = SecurityReport::default();
+        self.clear_vault();
         self.selected = None;
         self.apple_password.clear();
         self.twofa_code.clear();
@@ -1132,7 +1063,9 @@ impl PasswordsApp {
                     return;
                 }
                 self.spawn_bg(move |tx| {
-                    let res = daemon::update_password(&uuid, &etag, &domain, &username, &password, &title);
+                    let res = daemon::update_password(
+                        &uuid, &etag, &domain, &username, &password, &title,
+                    );
                     let _ = tx.send(BgEvent::PasswordUpdated(res));
                 });
             }
@@ -1218,7 +1151,21 @@ impl PasswordsApp {
         }
     }
 
+    fn clear_vault(&mut self) {
+        self.vault = VaultData::default();
+        self.security = SecurityReport::default();
+        self.shared_groups.clear();
+        self.vault_revision += 1;
+        self.list_cache = ListCache::default();
+        self.visible_rows = 0..0;
+        self.favicons.clear();
+        self.totp = TotpSchedule::default();
+    }
+
     fn recompute_vault_stats(&mut self) {
+        self.vault_revision += 1;
+        self.shared_groups = self.vault.shared_groups();
+        self.totp = TotpSchedule::from_vault(&self.vault);
         self.security = SecurityReport::analyze(&self.vault.credentials);
         self.status.password_count = self.vault.credentials.len();
         self.status.totp_count = self.vault.credentials.iter().filter(|c| c.has_totp).count();
@@ -1239,7 +1186,11 @@ impl PasswordsApp {
 
         // Drain newly decoded website favicons.
         if self.favicons.drain() {
-            changed = true;
+            if self.activity.is_visible() {
+                changed = true;
+            } else {
+                self.favicons.trim_for_rest();
+            }
         }
 
         // Expire toast automatically with a single exact wakeup (no 250 ms polling).
@@ -1247,40 +1198,39 @@ impl PasswordsApp {
             if Instant::now() >= t.expires_at {
                 self.toast = None;
                 changed = true;
-            } else if self.window_visible {
+            } else if self.activity.is_visible() {
                 tx.wake_after(cupertino_kit::toast_wait(t.expires_at));
             }
         }
 
-        // Persist modified prefs.
-        if self.prefs_dirty {
-            self.prefs_dirty = false;
-            self.prefs.save();
-        }
+        self.poll_prefs(tx);
 
         // Tick 2FA countdown rings once per exact whole-second boundary (1 Hz instead of 10 Hz)
         // and stop completely when the window is hidden or not displaying a 2FA code.
-        let showing_2fa = self.window_visible
+        let showing_2fa = self.activity.is_visible()
             && self.screen == Screen::Vault
-            && (self.category == Category::Codes
-                || self
-                    .selected_credential()
-                    .is_some_and(|(_, c)| c.has_totp));
+            && ((self.category == Category::Codes && !self.visible_items().is_empty())
+                || self.selected_credential().is_some_and(|(_, c)| c.has_totp));
         if showing_2fa {
             let now = unix_now_f64();
             let now_sec = now.floor() as i64;
             if now_sec != self.last_totp_tick_sec {
                 self.now_unix = now;
                 self.last_totp_tick_sec = now_sec;
-                changed = true;
+                // The Codes list has multiple live rows. Elsewhere only the detail
+                // indicator needs to repaint on ticks between code rollovers.
+                if !changed
+                    && self.category != Category::Codes
+                    && let Some(token) = self.detail_code.mount_token()
+                {
+                    tx.invalidate_region(token);
+                } else {
+                    changed = true;
+                }
             }
-            let needs_rollover = self
-                .vault
-                .credentials
-                .iter()
-                .any(|c| c.has_totp && c.totp_expires > 0 && now_sec >= c.totp_expires);
-            if needs_rollover && !self.totp_refresh_in_flight {
+            if self.totp.due(now_sec, Instant::now()) {
                 self.refresh_totp_codes(now_sec);
+                changed |= self.mock;
             }
             tx.wake_after(cupertino_kit::next_second_wait(now));
         }
@@ -1300,13 +1250,14 @@ impl PasswordsApp {
                     c.totp_period = period;
                 }
             }
-            self.dirty = true;
+            self.totp = TotpSchedule::from_vault(&self.vault);
             return;
         }
-        self.totp_refresh_in_flight = true;
-        self.spawn_bg(|tx| {
+        self.totp.in_flight = true;
+        let revision = self.vault_revision;
+        self.spawn_bg(move |tx| {
             let res = daemon::refresh_totp_codes();
-            let _ = tx.send(BgEvent::TotpRefreshed(res));
+            let _ = tx.send(BgEvent::TotpRefreshed(revision, res));
         });
     }
 
@@ -1314,6 +1265,15 @@ impl PasswordsApp {
         match ev {
             BgEvent::BootStatus(Ok(st)) => {
                 self.status = st.clone();
+                if !st.logged_in
+                    && self.apple_id.text.is_empty()
+                    && let Some(home) = dirs::home_dir()
+                    && let Ok(file) =
+                        std::fs::File::open(home.join(".local/state/apple-ecosystem/account.json"))
+                    && let Some(email) = onboarding_email(file)
+                {
+                    self.apple_id = TextEdit::new(email);
+                }
                 if !st.logged_in || !st.joined {
                     self.screen = Screen::Onboarding;
                 } else if st.locked || st.require_auth {
@@ -1330,17 +1290,13 @@ impl PasswordsApp {
             }
             BgEvent::StatusRefreshed(Err(_)) => {}
             BgEvent::VaultLoaded(Ok(vault)) => {
-                self.security = SecurityReport::analyze(&vault.credentials);
                 self.vault = vault;
-                self.status.password_count = self.vault.credentials.len();
-                self.status.totp_count = self.vault.credentials.iter().filter(|c| c.has_totp).count();
-                self.status.passkey_count = self.vault.passkeys.len();
-                self.status.wifi_count = self.vault.wifi.len();
+                self.recompute_vault_stats();
                 self.status.locked = false;
                 self.screen = Screen::Vault;
                 self.now_unix = unix_now_f64();
                 self.ensure_valid_selection();
-                self.prefetch_vault_favicons();
+                self.request_visible_icons();
             }
             BgEvent::VaultLoaded(Err(VaultLoadError::AuthRequired(msg))) => {
                 self.unlock_error = if msg.is_empty() { None } else { Some(msg) };
@@ -1353,23 +1309,34 @@ impl PasswordsApp {
                 self.show_toast(e, ToastKind::Error);
                 self.screen = Screen::Vault;
             }
-            BgEvent::TotpRefreshed(res) => {
-                self.totp_refresh_in_flight = false;
+            BgEvent::TotpRefreshed(revision, res) => {
+                if revision != self.vault_revision {
+                    return;
+                }
                 if let Ok(updates) = res {
-                    for u in updates {
-                        if let Some(cred) = self
-                            .vault
-                            .credentials
-                            .iter_mut()
-                            .find(|c| c.domain == u.domain && c.username == u.username)
+                    // Consume each matching update once, preserving the daemon identity pair.
+                    let mut updates: std::collections::HashMap<_, _> = updates
+                        .into_iter()
+                        .map(|u| {
+                            (
+                                (u.domain, u.username),
+                                (u.verification_code, u.totp_expires, u.totp_period),
+                            )
+                        })
+                        .collect();
+                    for c in self.vault.credentials.iter_mut().filter(|c| c.has_totp) {
+                        if let Some((code, expires, period)) =
+                            updates.remove(&(c.domain.clone(), c.username.clone()))
                         {
-                            cred.verification_code = u.verification_code;
-                            cred.totp_expires = u.totp_expires;
-                            cred.totp_period = u.totp_period;
+                            c.verification_code = code;
+                            c.totp_expires = expires;
+                            c.totp_period = period;
                         }
                     }
                     self.now_unix = unix_now_f64();
                 }
+                self.totp
+                    .finish(&self.vault, unix_now_f64() as i64, Instant::now());
             }
             BgEvent::SyncFinished(Ok(st)) => {
                 self.syncing = false;
@@ -1409,8 +1376,7 @@ impl PasswordsApp {
             }
             BgEvent::LockFinished(Ok(st)) => {
                 self.status = st;
-                self.vault = VaultData::default();
-                self.security = SecurityReport::default();
+                self.clear_vault();
                 self.selected = None;
                 self.unlock_pin.clear();
                 self.unlock_pin_required = false;
@@ -1512,7 +1478,7 @@ impl PasswordsApp {
                 self.category = Category::All;
                 self.selected = Some(SelectedItem::Credential(new_idx));
                 self.password_revealed = false;
-                self.prefetch_vault_favicons();
+                self.request_visible_icons();
                 self.show_toast("Saved to iCloud Keychain", ToastKind::Success);
             }
             BgEvent::PasswordCreated(Err(err)) => {
@@ -1538,7 +1504,7 @@ impl PasswordsApp {
                     self.selected = Some(SelectedItem::Credential(i));
                 }
                 self.password_revealed = false;
-                self.prefetch_vault_favicons();
+                self.request_visible_icons();
                 self.show_toast("Updated in iCloud Keychain", ToastKind::Success);
             }
             BgEvent::PasswordUpdated(Err(err)) => {
@@ -1574,6 +1540,56 @@ impl PasswordsApp {
                 self.delete_busy = false;
                 self.delete_error = Some(err);
             }
+            BgEvent::BrowserHostsInstalled(Ok(())) => {
+                self.browser_hosts_busy = false;
+                self.browser_hosts_installed = daemon::browser_hosts_installed();
+                self.show_toast("Chrome & Firefox hosts installed", ToastKind::Success);
+            }
+            BgEvent::BrowserHostsInstalled(Err(err)) => {
+                self.browser_hosts_busy = false;
+                self.show_toast(err, ToastKind::Error);
+            }
         }
+    }
+}
+
+fn onboarding_email(reader: impl std::io::Read) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Account {
+        #[serde(alias = "email", alias = "account_email")]
+        apple_id: String,
+        signed_in: Option<bool>,
+    }
+    let account: Account = serde_json::from_reader(reader.take(64 * 1024)).ok()?;
+    let email = account.apple_id.trim();
+    let (local, domain) = email.split_once('@')?;
+    (account.signed_in != Some(false)
+        && !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !email.contains(char::is_whitespace)
+        && email.len() <= 254)
+        .then(|| email.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onboarding_only_reads_a_hub_email() {
+        assert_eq!(
+            onboarding_email(
+                &br#"{"apple_id":"user@example.org","signed_in":true,"dsid":"ignored"}"#[..]
+            )
+            .as_deref(),
+            Some("user@example.org")
+        );
+        assert!(
+            onboarding_email(&br#"{"apple_id":"user@example.org","signed_in":false}"#[..])
+                .is_none()
+        );
+        assert!(onboarding_email(&br#"{"apple_id":"12345678"}"#[..]).is_none());
+        assert!(onboarding_email(&b"bad json"[..]).is_none());
     }
 }

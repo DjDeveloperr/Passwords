@@ -825,7 +825,10 @@ mod tests {
 
     #[test]
     fn clean_domain_strips_scheme_www_and_path() {
-        assert_eq!(clean_domain("https://www.github.com/DjDeveloperr"), "github.com");
+        assert_eq!(
+            clean_domain("https://www.github.com/DjDeveloperr"),
+            "github.com"
+        );
         assert_eq!(clean_domain("http://example.org/login"), "example.org");
         assert_eq!(clean_domain("  www.icloud.com  "), "icloud.com");
     }
@@ -850,6 +853,9 @@ mod tests {
     fn shared_groups_counts_sorted() {
         let (_, vault) = mock_vault_and_status();
         let groups = vault.shared_groups();
-        assert_eq!(groups, vec![("Engineering".into(), 3), ("Family".into(), 2)]);
+        assert_eq!(
+            groups,
+            vec![("Engineering".into(), 3), ("Family".into(), 2)]
+        );
     }
 }

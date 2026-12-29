@@ -7,6 +7,7 @@
 mod auth;
 mod cli;
 mod fido2;
+mod native_messaging;
 mod server;
 
 use icp_vault::hardening::disable_core_dumps;

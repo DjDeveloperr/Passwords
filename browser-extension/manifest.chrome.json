@@ -1,0 +1,63 @@
+{
+  "manifest_version": 3,
+  "name": "Passwords — iCloud Keychain",
+  "short_name": "Passwords",
+  "version": "0.1.0",
+  "description": "Autofill iCloud Keychain passwords, live 2FA verification codes, and WebAuthn passkeys via the native Linux Passwords daemon.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv83J/uK+Q9PNiO/zuNLFKwBdQSaP+B9y9s0hy4ddimS6raNgDWpVWt9YynrhfXcsjJ2XXmUJ+5oK1Qh7ud00alJtSgZlCf2KtOqQxVbh+pRI0P2GcsoWhKXypD6uAFCpq4BRITmnGKtrZc1lm33y5cPBdkgC41VLIq+SiAjCNcS5chwdlzyY/PM/GHR/pI5DACGbCwjt/vF8WmXktlLQfK5NVzm9QglD1+OrKKIqXHI0rqnxWbOxVXWRJam0AR+AbOXd/1kkU/VlbgtChYlRh951XlrOtjQPypw0UL/HHuniFMxun/RAclq6/fAVWIGr3GrJqa60PASD+xTyf1EitwIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "tabs",
+    "storage",
+    "scripting",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Passwords",
+    "default_popup": "src/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "src/content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/page-webauthn.js"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ]
+}

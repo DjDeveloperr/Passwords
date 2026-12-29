@@ -6,8 +6,6 @@ mod model;
 mod state;
 mod ui;
 
-use std::time::Duration;
-
 use cupertino_kit::{Appearance, CupertinoAppExt, theme};
 use rune::{App, AppSpec, Key, KeyEvent, Titlebar, Tx, WindowPlacement};
 
@@ -22,7 +20,8 @@ fn main() {
 
     let headless = rune::is_headless();
     let extra = rune::extra_args();
-    let mock = extra.iter().any(|a| a == "--mock") || (headless && !extra.iter().any(|a| a == "--real"));
+    let mock =
+        extra.iter().any(|a| a == "--mock") || (headless && !extra.iter().any(|a| a == "--real"));
     let force_onboarding = extra.iter().any(|a| a == "--onboarding");
     let start_codes = extra.iter().any(|a| a == "--codes");
     let start_light = extra.iter().any(|a| a == "--light");
@@ -79,7 +78,11 @@ fn main() {
         .titlebar(Titlebar::new(44.0).controls(true))
         .color_scheme(initial_scheme)
         .on_placement(on_placement)
-        .on_visibility(on_visibility);
+        .on_focus(PasswordsApp::set_focus)
+        .on_visibility(on_visibility)
+        .on_rest(PasswordsApp::on_rest)
+        .on_close(PasswordsApp::flush_prefs)
+        .on_quit(PasswordsApp::flush_prefs);
 
     if let Some(p) = placement {
         app = app.window_placement(p);
@@ -134,8 +137,7 @@ fn on_placement(s: &mut PasswordsApp, p: WindowPlacement, tx: &mut Tx) -> bool {
     ));
     if s.prefs.window != frame {
         s.prefs.window = frame;
-        s.prefs_dirty = true;
-        tx.wake_after(Duration::from_millis(500));
+        s.placement_changed(tx);
     }
     false
 }
@@ -170,18 +172,6 @@ fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if matches!(e.key, Key::Escape) {
-        if s.delete_target.is_some() {
-            s.cancel_delete();
-            return true;
-        }
-        if s.editor_open {
-            s.close_editor();
-            return true;
-        }
-        if s.settings_open {
-            s.close_settings();
-            return true;
-        }
         if !s.search.text.is_empty() {
             s.search.clear();
             s.ensure_valid_selection();

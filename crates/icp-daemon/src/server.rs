@@ -2,6 +2,8 @@
 //! with `SO_PEERCRED` UID verification, exclusive `flock` single-instance guard,
 //! idle memory locking, periodic background sync, and full Passwords + Cirrus parity.
 
+mod ecosystem;
+
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -66,6 +68,7 @@ struct VaultCounts {
 // ── Shared Daemon State ─────────────────────────────────────────────────────
 
 pub struct DaemonState {
+    hub: ecosystem::Publisher,
     keys: KeyManager,
     config: DaemonConfig,
     vault: Option<CredentialStore>,
@@ -96,8 +99,33 @@ impl DaemonState {
             syncing: false,
             last_error: String::new(),
             pending_login: None,
+            hub: Default::default(),
         };
         // Prime counts (and in-memory cache if unlocked) on startup without mutating anything.
+        state.refresh_counts_from_disk();
+        state
+    }
+
+    #[cfg(test)]
+    pub fn new_with_backend(paths: IcpPaths, backend: icp_vault::hw_security::BackendKind) -> Self {
+        let keys = KeyManager::with_backend(paths, backend);
+        let io = VaultIo::new(&keys);
+        let config = io.load_daemon_config();
+        let unlocked = !config.require_auth_on_reveal;
+
+        let mut state = Self {
+            keys,
+            config,
+            vault: None,
+            passkeys: None,
+            counts: VaultCounts::default(),
+            unlocked,
+            last_activity: Instant::now(),
+            syncing: false,
+            last_error: String::new(),
+            pending_login: None,
+            hub: Default::default(),
+        };
         state.refresh_counts_from_disk();
         state
     }
@@ -164,6 +192,7 @@ impl DaemonState {
                 passkeys: p.len(),
                 wifi,
             };
+            self.publish_vault();
         }
         Ok(())
     }
@@ -175,6 +204,7 @@ impl DaemonState {
         if self.config.require_auth_on_reveal {
             self.keys.clear_cache();
         }
+        self.publish_vault();
     }
 
     fn maybe_idle_lock(&mut self) {
@@ -248,6 +278,7 @@ impl DaemonState {
 
         json!({
             "ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
             "logged_in": logged_in,
             "account": account,
             "joined": joined,
@@ -311,7 +342,9 @@ pub async fn run_server(paths: IcpPaths, custom_socket: Option<PathBuf>) -> Resu
         false
     };
 
-    let state = Arc::new(Mutex::new(DaemonState::new(paths.clone())));
+    let mut daemon = DaemonState::new(paths.clone());
+    daemon.start_publishing();
+    let state = Arc::new(Mutex::new(daemon));
     tracing::info!(
         "icp-keychaind listening on {} (uid={})",
         sock_path.display(),
@@ -379,6 +412,7 @@ pub async fn run_server(paths: IcpPaths, custom_socket: Option<PathBuf>) -> Resu
     bg_handle.abort();
     {
         let mut st = state.lock().await;
+        st.stop_publishing();
         st.lock_memory();
         st.pending_login = None;
     }
@@ -680,6 +714,7 @@ async fn handle_auth_check(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Valu
         }
         let mut st = state.lock().await;
         st.unlocked = true;
+        st.publish_vault();
         st.touch();
         return json!({ "ok": true, "authenticated": true, "method_used": "none" });
     }
@@ -703,6 +738,7 @@ async fn handle_auth_check(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Valu
         Ok(ok) => {
             let mut st = state.lock().await;
             st.unlocked = true;
+            st.publish_vault();
             st.touch();
             if let Some(ref key_id) = ok.key_id {
                 let now = now_unix() as i64;
@@ -741,6 +777,7 @@ async fn handle_set_config(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Valu
         st.config.require_auth_on_reveal = v;
         if !v {
             st.unlocked = true;
+            st.publish_vault();
         }
     }
     if let Some(v) = req.get("auto_sync_minutes").and_then(|v| v.as_u64()) {
@@ -933,10 +970,11 @@ pub async fn perform_sync(
     st.syncing = false;
     let mut rl = st.io().load_rate_limit();
     match sync_result {
-        Ok((_sess, creds, pkeys)) => {
+        Ok((session, creds, pkeys)) => {
             rl.record_success(now_unix());
             let _ = st.io().save_rate_limit(&rl);
             st.update_counts_from_stores(&creds, &pkeys);
+            st.publish_account(Some(&session), rl.last_success);
             if st.unlocked {
                 st.vault = Some(creds);
                 st.passkeys = Some(pkeys);
@@ -1136,6 +1174,10 @@ async fn finish_post_gsa(
     rl.clear_login_block();
     let _ = io.save_rate_limit(&rl);
 
+    state
+        .lock()
+        .await
+        .publish_account(Some(&session), rl.last_success);
     if session.is_joined() {
         let mut st = state.lock().await;
         st.pending_login = None;
@@ -1308,6 +1350,7 @@ async fn handle_login_passcode(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
     if let Err(e) = io.save_session(&session) {
         return json!({ "ok": false, "state": "error", "error": e.to_string() });
     }
+    state.lock().await.publish_account(Some(&session), 0.0);
     let outcome = oct.sync_and_decrypt(&mut session, &io, true).await;
     let _ = io.save_session(&session);
 
@@ -1316,6 +1359,7 @@ async fn handle_login_passcode(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
     match outcome {
         Ok(out) => {
             st.update_counts_from_stores(&out.credentials, &out.passkeys);
+            st.publish_account(Some(&session), now_unix());
             if st.unlocked {
                 st.vault = Some(out.credentials);
                 st.passkeys = Some(out.passkeys);
@@ -1339,6 +1383,7 @@ async fn handle_logout(state: &Arc<Mutex<DaemonState>>) -> Value {
     st.vault = None;
     st.passkeys = None;
     st.counts = VaultCounts::default();
+    st.publish_account(None, 0.0);
     st.pending_login = None;
     st.last_error.clear();
     st.status_json()
@@ -1364,6 +1409,18 @@ async fn handle_create_password(req: &Value, state: &Arc<Mutex<DaemonState>>) ->
 
     if domain.is_empty() || password.is_empty() {
         return err_json("domain and password are required");
+    }
+
+    if req
+        .get("require_unlocked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let mut st = state.lock().await;
+        st.maybe_idle_lock();
+        if st.config.require_auth_on_reveal && !st.unlocked {
+            return auth_required_json();
+        }
     }
 
     let (paths, mut session, device) = match load_write_context(state).await {
@@ -1417,6 +1474,7 @@ async fn handle_create_password(req: &Value, state: &Arc<Mutex<DaemonState>>) ->
         let mut st = state.lock().await;
         let pk_store = st.passkeys.clone().unwrap_or_default();
         st.update_counts_from_stores(&store, &pk_store);
+        st.publish_vault();
         if st.unlocked {
             st.vault = Some(store);
         }
@@ -1454,6 +1512,18 @@ async fn handle_update_password(req: &Value, state: &Arc<Mutex<DaemonState>>) ->
         .or_else(|| req.get("comment"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
+
+    if req
+        .get("require_unlocked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let mut st = state.lock().await;
+        st.maybe_idle_lock();
+        if st.config.require_auth_on_reveal && !st.unlocked {
+            return auth_required_json();
+        }
+    }
 
     let (paths, mut session, device) = match load_write_context(state).await {
         Ok(ctx) => ctx,
@@ -1518,6 +1588,7 @@ async fn handle_update_password(req: &Value, state: &Arc<Mutex<DaemonState>>) ->
         let mut st = state.lock().await;
         let pk_store = st.passkeys.clone().unwrap_or_default();
         st.update_counts_from_stores(&store, &pk_store);
+        st.publish_vault();
         if st.unlocked {
             st.vault = Some(store);
         }
@@ -1570,6 +1641,7 @@ async fn handle_delete_password(req: &Value, state: &Arc<Mutex<DaemonState>>) ->
         let mut st = state.lock().await;
         let pk_store = st.passkeys.clone().unwrap_or_default();
         st.update_counts_from_stores(&store, &pk_store);
+        st.publish_vault();
         if st.unlocked {
             st.vault = Some(store);
         }
@@ -1610,6 +1682,18 @@ async fn handle_create_passkey(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
         return err_json("rp_id is required");
     }
 
+    if req
+        .get("require_unlocked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let mut st = state.lock().await;
+        st.maybe_idle_lock();
+        if st.config.require_auth_on_reveal && !st.unlocked {
+            return auth_required_json();
+        }
+    }
+
     let (paths, mut session, device) = match load_write_context(state).await {
         Ok(ctx) => ctx,
         Err(e) => return err_json(&e),
@@ -1645,6 +1729,7 @@ async fn handle_create_passkey(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
         let _ = io.save_passkeys(&pks);
         let mut st = state.lock().await;
         st.counts.passkeys = pks.len();
+        st.publish_vault();
         if st.unlocked {
             st.passkeys = Some(pks);
         }
@@ -1698,6 +1783,7 @@ async fn handle_delete_passkey(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
         let _ = io.save_passkeys(&pks);
         let mut st = state.lock().await;
         st.counts.passkeys = pks.len();
+        st.publish_vault();
         if st.unlocked {
             st.passkeys = Some(pks);
         }
@@ -1709,6 +1795,16 @@ async fn handle_delete_passkey(req: &Value, state: &Arc<Mutex<DaemonState>>) -> 
 
 async fn handle_passkey_list(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Value {
     let mut st = state.lock().await;
+    st.maybe_idle_lock();
+    if req
+        .get("require_unlocked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        && st.config.require_auth_on_reveal
+        && !st.unlocked
+    {
+        return auth_required_json();
+    }
     st.touch();
     if let Err(e) = st.ensure_loaded() {
         return err_json(&e);
@@ -1775,6 +1871,16 @@ async fn handle_passkey_sign(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Va
     }
 
     let mut st = state.lock().await;
+    st.maybe_idle_lock();
+    if req
+        .get("require_unlocked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        && st.config.require_auth_on_reveal
+        && !st.unlocked
+    {
+        return auth_required_json();
+    }
     st.touch();
     if let Err(e) = st.ensure_loaded() {
         return err_json(&e);
@@ -1953,6 +2059,7 @@ mod tests {
             syncing: false,
             last_error: String::new(),
             pending_login: None,
+            hub: Default::default(),
         }));
         state.lock().await.refresh_counts_from_disk();
 

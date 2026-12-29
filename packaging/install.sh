@@ -36,6 +36,23 @@ install -m 644 "${ROOT_DIR}/packaging/passwords.desktop" "${APP_DIR}/com.djdevel
 install -m 644 "${ROOT_DIR}/packaging/passwords.svg" "${ICON_DIR}/com.djdeveloperr.Passwords.svg"
 install -m 644 "${ROOT_DIR}/packaging/icp-orion-daemon.service" "${SYSTEMD_DIR}/icp-orion-daemon.service"
 
+# Build Chrome/Firefox WebExtensions and install Native Messaging Host manifests
+EXT_INSTALL_DIR="${HOME}/.local/share/passwords/browser-extension"
+if [ -x "${ROOT_DIR}/browser-extension/build.sh" ]; then
+  echo "Building Chrome & Firefox browser extensions..."
+  "${ROOT_DIR}/browser-extension/build.sh"
+  mkdir -p "${EXT_INSTALL_DIR}"
+  rm -rf "${EXT_INSTALL_DIR}/chrome" "${EXT_INSTALL_DIR}/firefox" "${EXT_INSTALL_DIR}/passwords-firefox.xpi"
+  cp -R "${ROOT_DIR}/browser-extension/dist/chrome" "${EXT_INSTALL_DIR}/chrome"
+  cp -R "${ROOT_DIR}/browser-extension/dist/firefox" "${EXT_INSTALL_DIR}/firefox"
+  if [ -f "${ROOT_DIR}/browser-extension/dist/passwords-firefox.xpi" ]; then
+    cp "${ROOT_DIR}/browser-extension/dist/passwords-firefox.xpi" "${EXT_INSTALL_DIR}/passwords-firefox.xpi"
+  fi
+fi
+
+echo "Installing Chrome & Firefox Native Messaging Host manifests..."
+"${BIN_DIR}/icp-keychaind" install-browser-hosts --binary "${BIN_DIR}/icp-keychaind" >/dev/null
+
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${APP_DIR}" >/dev/null 2>&1 || true
 fi
@@ -49,9 +66,11 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 echo "Installed:"
-echo "  App:     ${BIN_DIR}/passwords"
-echo "  Daemon:  ${BIN_DIR}/icp-keychaind (symlinked as icp-orion-daemon)"
-echo "  Helpers: ${ICP_DIR}/orion-passkeys, ${ICP_DIR}/orion-export"
-echo "  Service: ${SYSTEMD_DIR}/icp-orion-daemon.service"
-echo "  Desktop: ${APP_DIR}/com.djdeveloperr.Passwords.desktop"
-echo "  Icon:    ${ICON_DIR}/com.djdeveloperr.Passwords.svg"
+echo "  App:       ${BIN_DIR}/passwords"
+echo "  Daemon:    ${BIN_DIR}/icp-keychaind (symlinked as icp-orion-daemon)"
+echo "  Helpers:   ${ICP_DIR}/orion-passkeys, ${ICP_DIR}/orion-export, ${ICP_DIR}/native-messaging-host"
+echo "  Chrome:    ${EXT_INSTALL_DIR}/chrome (Load unpacked in chrome://extensions)"
+echo "  Firefox:   ${EXT_INSTALL_DIR}/passwords-firefox.xpi (or ${EXT_INSTALL_DIR}/firefox)"
+echo "  Service:   ${SYSTEMD_DIR}/icp-orion-daemon.service"
+echo "  Desktop:   ${APP_DIR}/com.djdeveloperr.Passwords.desktop"
+echo "  Icon:      ${ICON_DIR}/com.djdeveloperr.Passwords.svg"

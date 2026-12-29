@@ -14,7 +14,11 @@ use crate::state::{PasswordsApp, Screen};
 
 pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
     let dark = s.prefs.appearance.is_dark(cx.system_dark());
-    let glass_live = s.glass.plugin_alive() && !cx.system_reduced_transparency();
+    let inactive = s.glass.clear_when_inactive(
+        s.activity == cupertino_kit::WindowActivity::Focused,
+        cx.system_reduced_transparency(),
+    );
+    let glass_live = !inactive && s.glass.plugin_alive();
     let mut t = Theme::resolve_with_glass(dark, cx.env().scale, s.prefs.accent, glass_live);
     t.reduced_motion = cx.is_reduced_motion();
     cx.focus_ring(2.0, 2.0, t.accent.alpha(0.55));
@@ -108,4 +112,65 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
     }
 
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::SavedPrefs;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn sheets_dismiss_through_rune_and_keep_busy_guards() {
+        let mut app = PasswordsApp::new(
+            true,
+            SavedPrefs {
+                show_favicons: false,
+                ..Default::default()
+            },
+            false,
+        );
+        app.open_new_password_sheet();
+        app.ed_password = rune::TextEdit::new("dummy");
+        let mut rt = Runtime::new(app, view, (1180., 740.), Env::new(false, 1.));
+        let escape = || KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        };
+        rt.frame(0.);
+        assert!(rt.find("editor-modal").is_some());
+        rt.key(escape());
+        rt.frame(0.1);
+        assert!(!rt.state.editor_open);
+        assert!(rt.state.ed_password.text.is_empty());
+
+        rt.state.open_settings();
+        rt.invalidate();
+        rt.frame(0.2);
+        assert!(rt.find("settings-modal").is_some());
+        rt.pointer_down(12., 400.);
+        rt.pointer_up(12., 400.);
+        rt.frame(0.3);
+        assert!(!rt.state.settings_open);
+
+        let idx = rt
+            .state
+            .vault
+            .credentials
+            .iter()
+            .position(|c| !c.record_uuid.is_empty() && c.group.is_empty())
+            .unwrap();
+        rt.state.ask_delete_password(idx);
+        rt.state.delete_busy = true;
+        rt.invalidate();
+        rt.frame(0.4);
+        assert!(rt.find("delete-confirm-modal").is_some());
+        rt.key(escape());
+        rt.frame(0.5);
+        assert!(rt.state.delete_target.is_some());
+        rt.state.delete_busy = false;
+        rt.key(escape());
+        rt.frame(0.6);
+        assert!(rt.state.delete_target.is_none());
+    }
 }

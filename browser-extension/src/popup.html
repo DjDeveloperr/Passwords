@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Passwords</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="../icons/icon-32.png" alt="" class="brand-icon" width="24" height="24" />
+        <div class="brand-text">
+          <span class="brand-title">Passwords</span>
+          <span id="status-subtitle" class="brand-sub">Connecting…</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-lock" class="icon-btn hidden" title="Lock Vault" aria-label="Lock Vault">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        </button>
+        <button id="btn-settings" class="icon-btn" title="Extension Settings" aria-label="Extension Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Settings View -->
+    <section id="view-settings" class="panel hidden">
+      <div class="section-head">
+        <span>Browser Extension</span>
+        <button id="btn-settings-done" class="link-btn">Done</button>
+      </div>
+      <div class="card">
+        <label class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">WebAuthn Passkey Bridge</div>
+            <div class="setting-desc">Offer synced iCloud Passkeys with fallback to security keys</div>
+          </div>
+          <input id="toggle-passkeys" type="checkbox" class="switch" />
+        </label>
+        <div class="divider"></div>
+        <label class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Inline AutoFill Badge</div>
+            <div class="setting-desc">Show key icon inside login and 2FA inputs</div>
+          </div>
+          <input id="toggle-inline" type="checkbox" class="switch" />
+        </label>
+        <div class="divider"></div>
+        <label class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Save &amp; Update Prompts</div>
+            <div class="setting-desc">Offer to save new or updated passwords after sign-in</div>
+          </div>
+          <input id="toggle-save" type="checkbox" class="switch" />
+        </label>
+      </div>
+
+      <div class="section-head" style="margin-top:12px">
+        <span>Daemon &amp; Vault</span>
+      </div>
+      <div id="settings-daemon-info" class="card info-grid"></div>
+    </section>
+
+    <!-- Offline / Disconnected View -->
+    <section id="view-offline" class="panel center-panel hidden">
+      <div class="state-icon warn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </div>
+      <h2 id="offline-title" class="state-title">Daemon Not Connected</h2>
+      <p id="offline-message" class="state-desc">Start the Passwords daemon or install the Native Messaging host manifests.</p>
+      <div class="code-hint">
+        <code>icp-keychaind install-browser-hosts</code>
+      </div>
+      <button id="btn-retry" class="btn btn-primary full-w">Retry Connection</button>
+    </section>
+
+    <!-- Locked Vault View -->
+    <section id="view-locked" class="panel center-panel hidden">
+      <div class="state-icon accent">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </div>
+      <h2 class="state-title">Passwords is Locked</h2>
+      <p id="locked-subtitle" class="state-desc">Authenticate to autofill logins, 2FA codes, and passkeys.</p>
+
+      <div id="pin-wrap" class="pin-wrap hidden">
+        <input id="unlock-pin" type="password" class="input" placeholder="Enter Security Key FIDO2 PIN" autocomplete="off" />
+      </div>
+
+      <button id="btn-unlock-primary" class="btn btn-primary full-w">Unlock Passwords</button>
+      <div id="unlock-alt-methods" class="alt-methods"></div>
+      <div id="unlock-error" class="error-box hidden"></div>
+    </section>
+
+    <!-- Unlocked Vault Main View -->
+    <section id="view-main" class="panel hidden">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+        <input id="search-input" type="search" class="search-input" placeholder="Search passwords, sites, usernames…" autocomplete="off" />
+      </div>
+
+      <div class="segmented" role="tablist">
+        <button class="seg-btn active" data-tab="site" role="tab" aria-selected="true">
+          For This Site <span id="site-count" class="count-pill">0</span>
+        </button>
+        <button class="seg-btn" data-tab="all" role="tab" aria-selected="false">
+          All
+        </button>
+        <button class="seg-btn" data-tab="generator" role="tab" aria-selected="false">
+          Generate
+        </button>
+      </div>
+
+      <!-- Tab: For This Site -->
+      <div id="tab-site" class="tab-body">
+        <div class="site-bar">
+          <span id="active-host" class="site-host">—</span>
+          <button id="btn-add-login" class="link-btn">+ Add Login</button>
+        </div>
+
+        <form id="add-login-form" class="card add-form hidden">
+          <div class="form-row">
+            <input id="add-username" type="text" class="input" placeholder="Username or email" autocomplete="off" />
+          </div>
+          <div class="form-row inline-row">
+            <input id="add-password" type="password" class="input" placeholder="Password" autocomplete="new-password" />
+            <button id="btn-add-gen" type="button" class="btn btn-secondary sm">Strong</button>
+          </div>
+          <div id="add-error" class="error-box hidden"></div>
+          <div class="form-actions">
+            <button id="btn-add-cancel" type="button" class="btn btn-secondary sm">Cancel</button>
+            <button id="btn-add-save" type="submit" class="btn btn-primary sm">Save to iCloud</button>
+          </div>
+        </form>
+
+        <div id="site-list" class="item-list"></div>
+      </div>
+
+      <!-- Tab: All Accounts -->
+      <div id="tab-all" class="tab-body hidden">
+        <div id="all-list" class="item-list"></div>
+      </div>
+
+      <!-- Tab: Password Generator -->
+      <div id="tab-generator" class="tab-body hidden">
+        <div class="card gen-card">
+          <div class="gen-mode-row">
+            <button id="gen-mode-apple" class="chip active" type="button">Apple Strong</button>
+            <button id="gen-mode-custom" class="chip" type="button">Custom Random</button>
+            <span id="gen-entropy" class="entropy-pill">71 bits</span>
+          </div>
+          <div id="gen-output" class="gen-output" tabindex="0"></div>
+          <div id="gen-custom-opts" class="gen-opts hidden">
+            <div class="slider-row">
+              <span>Length: <strong id="gen-len-val">20</strong></span>
+              <input id="gen-len" type="range" min="8" max="64" value="20" />
+            </div>
+            <div class="check-grid">
+              <label><input id="gen-upper" type="checkbox" checked /> A–Z</label>
+              <label><input id="gen-lower" type="checkbox" checked /> a–z</label>
+              <label><input id="gen-digits" type="checkbox" checked /> 0–9</label>
+              <label><input id="gen-symbols" type="checkbox" checked /> Symbols</label>
+            </div>
+          </div>
+          <div class="gen-actions">
+            <button id="btn-gen-refresh" class="btn btn-secondary" type="button">Regenerate</button>
+            <button id="btn-gen-copy" class="btn btn-secondary" type="button">Copy</button>
+            <button id="btn-gen-fill" class="btn btn-primary" type="button">Fill Page</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

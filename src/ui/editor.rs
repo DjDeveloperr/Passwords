@@ -2,36 +2,12 @@
 
 use cupertino_kit::{
     Theme, accent_btn, destructive_btn, divider_subtle, ic, icon_btn, icons, label, label_wrap,
-    labeled_text_field, modal_sheet, pill_badge, secondary_btn, spacer, theme,
+    labeled_text_field, modal_sheet_dismiss, pill_badge, secondary_btn, spacer, theme,
 };
-use rune::{Color, Cursor, El, Icon, Tx, col, el, row, text_input};
+use rune::{Color, Cursor, El, Tx, col, el, row, text_input};
 
 use crate::model::{Strength, password_strength};
 use crate::state::{DeleteTarget, EditorMode, PasswordsApp};
-
-pub static PLUS: Icon = Icon {
-    name: "plus",
-    view: 24.0,
-    body: r#"<path d="M12 5V19M5 12H19" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static PENCIL: Icon = Icon {
-    name: "pencil",
-    view: 24.0,
-    body: r#"<path d="M16.5 3.8L20.2 7.5L8.2 19.5L4 20L4.5 15.8L16.5 3.8Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static TRASH: Icon = Icon {
-    name: "trash",
-    view: 24.0,
-    body: r#"<path d="M4.5 7H19.5M9.5 4H14.5M7 7L7.8 19C7.9 19.8 8.5 20.5 9.4 20.5H14.6C15.5 20.5 16.1 19.8 16.2 19L17 7M10 11V16.5M14 11V16.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static SPARKLES: Icon = Icon {
-    name: "sparkles",
-    view: 24.0,
-    body: r#"<path d="M12 3.5L13.7 8.8L19 10.5L13.7 12.2L12 17.5L10.3 12.2L5 10.5L10.3 8.8L12 3.5ZM18.5 15.5L19.2 17.8L21.5 18.5L19.2 19.2L18.5 21.5L17.8 19.2L15.5 18.5L17.8 17.8L18.5 15.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
 
 pub fn editor_sheet(s: &PasswordsApp, t: Theme) -> El {
     let is_edit = matches!(s.editor_mode, EditorMode::Edit { .. });
@@ -59,7 +35,7 @@ pub fn editor_sheet(s: &PasswordsApp, t: Theme) -> El {
                 .center()
                 .fill(t.accent.alpha(if t.dark { 0.22 } else { 0.14 }))
                 .child(ic(
-                    if is_edit { &PENCIL } else { &icons::KEY },
+                    if is_edit { &icons::PENCIL } else { &icons::KEY },
                     14.5,
                     t.accent_text,
                 )),
@@ -108,7 +84,7 @@ pub fn editor_sheet(s: &PasswordsApp, t: Theme) -> El {
                 .label("Generate Strong Password")
                 .focusable(true)
                 .on_press(|s: &mut PasswordsApp| s.generate_editor_password())
-                .child(ic(&SPARKLES, 11.5, t.accent_text))
+                .child(ic(&icons::SPARKLES, 11.5, t.accent_text))
                 .child(label("Generate Strong", theme::CAPTION, t.accent_text)),
         );
 
@@ -231,7 +207,13 @@ pub fn editor_sheet(s: &PasswordsApp, t: Theme) -> El {
                 ),
         );
 
-    modal_sheet("editor-modal", 460.0, content, t)
+    modal_sheet_dismiss(
+        "editor-modal",
+        460.0,
+        content,
+        t,
+        PasswordsApp::close_editor,
+    )
 }
 
 pub fn delete_confirm_sheet(s: &PasswordsApp, target: &DeleteTarget, t: Theme) -> El {
@@ -293,7 +275,7 @@ pub fn delete_confirm_sheet(s: &PasswordsApp, target: &DeleteTarget, t: Theme) -
                         .continuous_corners()
                         .center()
                         .fill(t.red.alpha(0.14))
-                        .child(ic(&TRASH, 18.0, t.red)),
+                        .child(ic(&icons::TRASH, 18.0, t.red)),
                 )
                 .child(
                     col()
@@ -355,11 +337,17 @@ pub fn delete_confirm_sheet(s: &PasswordsApp, target: &DeleteTarget, t: Theme) -
                     .on_press(|s: &mut PasswordsApp| s.cancel_delete()),
             )
             .child(
-                destructive_btn("del-confirm", Some(&TRASH), confirm_lbl, t)
+                destructive_btn("del-confirm", Some(&icons::TRASH), confirm_lbl, t)
                     .disabled(s.delete_busy)
                     .on_press(|s: &mut PasswordsApp| s.confirm_delete()),
             ),
     );
 
-    modal_sheet("delete-confirm-modal", 416.0, content, t)
+    modal_sheet_dismiss(
+        "delete-confirm-modal",
+        416.0,
+        content,
+        t,
+        PasswordsApp::cancel_delete,
+    )
 }

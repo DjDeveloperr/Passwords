@@ -2,16 +2,15 @@
 //! Clean, restrained, click-to-copy fields, zero visual clutter.
 
 use cupertino_kit::{
-    IconBackdrop, Theme, countdown_ring, destructive_btn, empty_state, flex_col, ic, icon_btn,
-    icons, inset_divider, label, label_trunc, label_wrap, pill_badge, secondary_btn, site_avatar,
-    spacer, theme,
+    IconBackdrop, Theme, apple_card, countdown_ring, destructive_btn, empty_state, flex_col, ic,
+    icon_btn, icons, inset_divider, inset_row, kv_row, label, label_trunc, label_wrap, pill_badge,
+    secondary_btn, site_avatar, spacer, theme,
 };
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row};
 
 use crate::daemon;
 use crate::model::{SelectedItem, Strength, clean_domain, format_relative_ts, format_totp_code};
 use crate::state::PasswordsApp;
-use crate::ui::editor::{PENCIL, PLUS, TRASH};
 
 pub fn view(s: &PasswordsApp, t: Theme) -> El {
     // Authentic Apple Passwords detail canvas: subtle depth so grouped cards read effortlessly.
@@ -49,7 +48,7 @@ pub fn view(s: &PasswordsApp, t: Theme) -> El {
         .child(
             icon_btn(
                 "tb-add",
-                &PLUS,
+                &icons::PLUS,
                 15.0,
                 t.text2,
                 "New Password (Ctrl+N)",
@@ -88,56 +87,15 @@ pub fn view(s: &PasswordsApp, t: Theme) -> El {
         .child(content)
 }
 
-/// Sculpted macOS grouped card: quiet surface contrast, whisper-thin border, generous radius.
-fn apple_card(key: &str, rows: Vec<El>, t: Theme) -> El {
-    let card_bg = if t.dark {
-        Color::srgb(0x1C1C1F)
-    } else {
-        Color::srgb(0xFFFFFF)
-    };
-    let card_border = if t.dark {
-        Color::WHITE.alpha(0.075)
-    } else {
-        Color::BLACK.alpha(0.065)
-    };
-    let mut card = col()
-        .key(key)
-        .w_full()
-        .radius(12.0)
-        .continuous_corners()
-        .fill(card_bg)
-        .border(t.hair, card_border)
-        .clip_rounded(12.0);
-    let total = rows.len();
-    for (idx, r) in rows.into_iter().enumerate() {
-        card = card.child(r);
-        if idx + 1 < total {
-            card = card.child(inset_divider(16.0, t));
+fn divided_rows(rows: Vec<El>, t: Theme) -> El {
+    let mut content = col().w_full();
+    for (index, row) in rows.into_iter().enumerate() {
+        if index != 0 {
+            content = content.child(inset_divider(16.0, t));
         }
+        content = content.child(row);
     }
-    card
-}
-
-/// Classic macOS Passwords horizontal key-value row: left-aligned muted label column (`132pt`),
-/// clean right-flowing value, optional subtle trailing action(s).
-fn kv_row(key: &str, field_name: &str, value: El, trailing: Option<El>, t: Theme) -> El {
-    let mut r = row()
-        .key(key)
-        .w_full()
-        .min_h(44.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(14.0)
-        .center_y()
-        .child(
-            el().w(128.0)
-                .child(label(field_name, theme::SUBHEAD, t.text2)),
-        )
-        .child(el().grow(1.0).shrink().min_w(0.0).child(value));
-    if let Some(tr) = trailing {
-        r = r.child(tr);
-    }
-    r
+    content
 }
 
 fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
@@ -168,8 +126,10 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         .center_y()
         .gap(14.0)
         .child(site_avatar(
-            fav.map(|f| &f.pixels),
-            fav.map(|f| f.backdrop).unwrap_or(IconBackdrop::NeutralPlate),
+            fav.as_ref().map(|f| &f.pixels),
+            fav.as_ref()
+                .map(|f| f.backdrop)
+                .unwrap_or(IconBackdrop::NeutralPlate),
             &title,
             48.0,
             12.0,
@@ -190,7 +150,7 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         hero = hero.child(pill_badge(cred.group.trim(), t.accent_text, 0.14));
     } else if editable {
         hero = hero.child(
-            secondary_btn("det-edit", Some(&PENCIL), "Edit", t)
+            secondary_btn("det-edit", Some(&icons::PENCIL), "Edit", t)
                 .on_press(move |s: &mut PasswordsApp| s.open_edit_password_sheet(idx)),
         );
     }
@@ -202,15 +162,22 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         let u = user_clone.clone();
         let u_row = user_clone.clone();
         cred_rows.push(
-            kv_row(
+            inset_row(
                 "det-row-user",
                 "User Name",
                 label_trunc(&cred.username, theme::BODY, t.text),
                 Some(
-                    icon_btn("det-copy-user", &icons::COPY, 13.5, t.text3, "Copy User Name", t)
-                        .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
-                            s.copy_plain_with_toast(&u, "User Name", tx);
-                        }),
+                    icon_btn(
+                        "det-copy-user",
+                        &icons::COPY,
+                        13.5,
+                        t.text3,
+                        "Copy User Name",
+                        t,
+                    )
+                    .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
+                        s.copy_plain_with_toast(&u, "User Name", tx);
+                    }),
                 ),
                 t,
             )
@@ -231,23 +198,19 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
             "••••••••••••".to_owned()
         };
 
-        let mut pw_val = row()
-            .w_full()
-            .center_y()
-            .gap(10.0)
-            .child(
-                label_trunc(
-                    display_pw,
-                    if s.password_revealed {
-                        theme::MONO
-                    } else {
-                        theme::BODY
-                    },
-                    t.text,
-                )
-                .grow(1.0)
-                .shrink(),
-            );
+        let mut pw_val = row().w_full().center_y().gap(10.0).child(
+            label_trunc(
+                display_pw,
+                if s.password_revealed {
+                    theme::MONO
+                } else {
+                    theme::BODY
+                },
+                t.text,
+            )
+            .grow(1.0)
+            .shrink(),
+        );
         if s.password_revealed
             && let Some(st) = finding.and_then(|f| f.strength)
         {
@@ -300,7 +263,7 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
             );
 
         cred_rows.push(
-            kv_row("det-row-pw", "Password", pw_val, Some(pw_actions), t)
+            inset_row("det-row-pw", "Password", pw_val, Some(pw_actions), t)
                 .hover(t.hover)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
@@ -310,24 +273,31 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     }
 
     if cred.has_totp {
-        let period = (cred.totp_period.max(1)) as f32;
-        let rem = ((cred.totp_expires as f64) - s.now_unix).clamp(0.0, period as f64) as f32;
-        let formatted = format_totp_code(&cred.verification_code);
         let code_copy = code_clone.clone();
         let code_click = code_clone.clone();
-
-        let code_val = row()
-            .center_y()
-            .gap(12.0)
-            .child(label(
-                formatted,
-                theme::MONO_CODE,
-                if rem <= 5.0 { t.red } else { t.text },
-            ))
-            .child(countdown_ring(rem, period, 26.0, 2.4, t));
+        let code_val = s
+            .detail_code
+            .view("detail-countdown", move |s: &PasswordsApp, _| {
+                let Some((_, c)) = s.selected_credential() else {
+                    return el();
+                };
+                let period = c.totp_period.max(1) as f32;
+                let rem = (c.totp_expires as f64 - s.now_unix).clamp(0., period as f64) as f32;
+                row()
+                    .center_y()
+                    .gap(12.)
+                    .child(label(
+                        format_totp_code(&c.verification_code),
+                        theme::MONO_CODE,
+                        if rem <= 5.0 { t.red } else { t.text },
+                    ))
+                    .child(countdown_ring(rem, period, 26.0, 2.4, t))
+            })
+            .w_full()
+            .h(30.);
 
         cred_rows.push(
-            kv_row(
+            inset_row(
                 "det-row-totp",
                 "Verification Code",
                 code_val,
@@ -370,7 +340,7 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         .child(hero);
 
     if !cred_rows.is_empty() {
-        stack = stack.child(apple_card("det-card-creds", cred_rows, t));
+        stack = stack.child(apple_card(divided_rows(cred_rows, t), t).key("det-card-creds"));
     }
 
     // Security Recommendations Card (only shown when actually relevant)
@@ -379,7 +349,7 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     {
         let mut sec_rows = Vec::new();
         if f.is_weak {
-            sec_rows.push(kv_row(
+            sec_rows.push(inset_row(
                 "det-sec-weak",
                 "Security",
                 label_wrap(
@@ -403,7 +373,7 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
             if extra > 0 {
                 msg.push_str(&format!(" and {extra} more"));
             }
-            sec_rows.push(kv_row(
+            sec_rows.push(inset_row(
                 "det-sec-reused",
                 "Reused Password",
                 label_wrap(msg, theme::BODY, t.orange),
@@ -411,31 +381,30 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
                 t,
             ));
         }
-        stack = stack.child(apple_card("det-card-sec", sec_rows, t));
+        stack = stack.child(apple_card(divided_rows(sec_rows, t), t).key("det-card-sec"));
     }
 
     // Websites, Linked Passkeys, and Notes Card
-    let matching_passkeys: Vec<(usize, String, String)> = s
+    let h = host.to_lowercase();
+    let matching_passkeys = s
         .vault
         .passkeys
         .iter()
         .enumerate()
         .filter(|(_, pk)| {
             let rp = clean_domain(&pk.rp_id).to_lowercase();
-            let h = host.to_lowercase();
             !rp.is_empty()
                 && !h.is_empty()
                 && (rp == h || h.ends_with(&format!(".{rp}")) || rp.ends_with(&format!(".{h}")))
         })
-        .map(|(i, pk)| (i, pk.rp_id.clone(), pk.user_name.clone()))
-        .collect();
+        .map(|(i, pk)| (i, pk.rp_id.clone(), pk.user_name.clone()));
 
     let mut meta_rows = Vec::new();
     if !host.is_empty() {
         let open_u = url_clone.clone();
         let open_u2 = url_clone.clone();
         meta_rows.push(
-            kv_row(
+            inset_row(
                 "det-row-website",
                 "Website",
                 label_trunc(&host, theme::BODY, t.accent_text),
@@ -461,7 +430,7 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     }
 
     for (pk_idx, rp, uname) in matching_passkeys {
-        meta_rows.push(kv_row(
+        meta_rows.push(inset_row(
             &format!("det-row-linked-pk-{pk_idx}"),
             "Passkey",
             label_trunc(
@@ -482,15 +451,22 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         let notes = cred.notes.clone();
         let notes_copy = cred.notes.clone();
         meta_rows.push(
-            kv_row(
+            inset_row(
                 "det-row-notes",
                 "Notes",
                 label_wrap(notes, theme::BODY, t.text),
                 Some(
-                    icon_btn("det-copy-notes", &icons::COPY, 13.5, t.text3, "Copy Notes", t)
-                        .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
-                            s.copy_plain_with_toast(&notes_copy, "Notes", tx);
-                        }),
+                    icon_btn(
+                        "det-copy-notes",
+                        &icons::COPY,
+                        13.5,
+                        t.text3,
+                        "Copy Notes",
+                        t,
+                    )
+                    .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
+                        s.copy_plain_with_toast(&notes_copy, "Notes", tx);
+                    }),
                 ),
                 t,
             )
@@ -499,19 +475,15 @@ fn credential_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     }
 
     if !meta_rows.is_empty() {
-        stack = stack.child(apple_card("det-card-meta", meta_rows, t));
+        stack = stack.child(apple_card(divided_rows(meta_rows, t), t).key("det-card-meta"));
     }
 
     if editable {
         stack = stack.child(
-            row()
-                .w_full()
-                .pt(2.0)
-                .justify_end()
-                .child(
-                    destructive_btn("det-delete-pw", Some(&TRASH), "Delete Password", t)
-                        .on_press(move |s: &mut PasswordsApp| s.ask_delete_password(idx)),
-                ),
+            row().w_full().pt(2.0).justify_end().child(
+                destructive_btn("det-delete-pw", Some(&icons::TRASH), "Delete Password", t)
+                    .on_press(move |s: &mut PasswordsApp| s.ask_delete_password(idx)),
+            ),
         );
     }
 
@@ -532,8 +504,10 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         .center_y()
         .gap(14.0)
         .child(site_avatar(
-            fav.map(|f| &f.pixels),
-            fav.map(|f| f.backdrop).unwrap_or(IconBackdrop::NeutralPlate),
+            fav.as_ref().map(|f| &f.pixels),
+            fav.as_ref()
+                .map(|f| f.backdrop)
+                .unwrap_or(IconBackdrop::NeutralPlate),
             &title,
             48.0,
             12.0,
@@ -552,7 +526,7 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         .child(pill_badge("P-256", t.indigo, 0.14));
 
     let mut rows = vec![
-        kv_row(
+        inset_row(
             "pk-rp",
             "Website",
             label_trunc(&rp, theme::BODY, t.accent_text),
@@ -577,15 +551,22 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     if !uname.is_empty() {
         let u = uname.clone();
         rows.push(
-            kv_row(
+            inset_row(
                 "pk-user",
                 "User Name",
                 label_trunc(&uname, theme::BODY, t.text),
                 Some(
-                    icon_btn("pk-copy-user", &icons::COPY, 13.5, t.text3, "Copy User Name", t)
-                        .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
-                            s.copy_plain_with_toast(&u, "User Name", tx);
-                        }),
+                    icon_btn(
+                        "pk-copy-user",
+                        &icons::COPY,
+                        13.5,
+                        t.text3,
+                        "Copy User Name",
+                        t,
+                    )
+                    .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
+                        s.copy_plain_with_toast(&u, "User Name", tx);
+                    }),
                 ),
                 t,
             )
@@ -593,22 +574,19 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
         );
     }
     if !dname.is_empty() && dname != uname {
-        rows.push(kv_row(
-            "pk-display",
-            "Display Name",
-            label_trunc(&dname, theme::BODY, t.text),
-            None,
-            t,
-        ));
+        rows.push(
+            kv_row("Display Name", label_trunc(&dname, theme::BODY, t.text), t).key("pk-display"),
+        );
     }
     if pk.mdat > 0.0 {
-        rows.push(kv_row(
-            "pk-mdat",
-            "Modified",
-            label(format_relative_ts(pk.mdat as i64), theme::BODY, t.text2),
-            None,
-            t,
-        ));
+        rows.push(
+            kv_row(
+                "Modified",
+                label(format_relative_ts(pk.mdat as i64), theme::BODY, t.text2),
+                t,
+            )
+            .key("pk-mdat"),
+        );
     }
 
     let deletable = !pk.record_uuid.is_empty() && pk.group.trim().is_empty();
@@ -627,18 +605,14 @@ fn passkey_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
             stick_bottom: false,
         })
         .child(hero)
-        .child(apple_card("pk-card", rows, t));
+        .child(apple_card(divided_rows(rows, t), t).key("pk-card"));
 
     if deletable {
         stack = stack.child(
-            row()
-                .w_full()
-                .pt(2.0)
-                .justify_end()
-                .child(
-                    destructive_btn("det-delete-pk", Some(&TRASH), "Delete Passkey", t)
-                        .on_press(move |s: &mut PasswordsApp| s.ask_delete_passkey(idx)),
-                ),
+            row().w_full().pt(2.0).justify_end().child(
+                destructive_btn("det-delete-pk", Some(&icons::TRASH), "Delete Passkey", t)
+                    .on_press(move |s: &mut PasswordsApp| s.ask_delete_passkey(idx)),
+            ),
         );
     }
 
@@ -682,20 +656,27 @@ fn wifi_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
     };
 
     let rows = vec![
-        kv_row(
+        inset_row(
             "wifi-ssid",
             "Network Name",
             label_trunc(&ssid, theme::BODY, t.text),
             Some(
-                icon_btn("wifi-copy-ssid", &icons::COPY, 13.5, t.text3, "Copy Network Name", t)
-                    .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
-                        s.copy_plain_with_toast(&ssid_copy, "Network Name", tx);
-                    }),
+                icon_btn(
+                    "wifi-copy-ssid",
+                    &icons::COPY,
+                    13.5,
+                    t.text3,
+                    "Copy Network Name",
+                    t,
+                )
+                .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
+                    s.copy_plain_with_toast(&ssid_copy, "Network Name", tx);
+                }),
             ),
             t,
         )
         .hover(t.hover),
-        kv_row(
+        inset_row(
             "wifi-pw",
             "Password",
             label_trunc(
@@ -733,10 +714,19 @@ fn wifi_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
                         }),
                     )
                     .child(
-                        icon_btn("wifi-copy-pw", &icons::COPY, 13.5, t.text3, "Copy Password", t)
-                            .on_press(move |s: &mut PasswordsApp, tx: &mut Tx| {
+                        icon_btn(
+                            "wifi-copy-pw",
+                            &icons::COPY,
+                            13.5,
+                            t.text3,
+                            "Copy Password",
+                            t,
+                        )
+                        .on_press(
+                            move |s: &mut PasswordsApp, tx: &mut Tx| {
                                 s.copy_secret_with_toast(&pw, "Wi-Fi Password", tx);
-                            }),
+                            },
+                        ),
                     ),
             ),
             t,
@@ -762,5 +752,5 @@ fn wifi_detail(s: &PasswordsApp, idx: usize, t: Theme) -> El {
             stick_bottom: false,
         })
         .child(hero)
-        .child(apple_card("wifi-card", rows, t))
+        .child(apple_card(divided_rows(rows, t), t).key("wifi-card"))
 }

@@ -5,7 +5,7 @@ use cupertino_kit::{
     IconBackdrop, Theme, countdown_ring, divider_subtle, empty_state, ic, icons, inset_divider,
     label, label_trunc, search_field, site_avatar, theme,
 };
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, row};
 
 use crate::model::{Category, SelectedItem, format_relative_ts, format_totp_code};
 use crate::state::PasswordsApp;
@@ -117,7 +117,43 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
         };
         empty_state(sym, title, sub, None, t)
     } else {
-        let mut sc = col()
+        let keys = items.clone();
+        let revision = s.vault_revision;
+        let selected_key = s.selected.as_ref().map(|item| row_key(revision, item));
+        let rows = col()
+            .key("items-rows")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                if is_codes { 62.0 } else { 54.0 },
+                move |_: &PasswordsApp, pos| row_key(revision, &keys[pos]).into(),
+                move |s: &PasswordsApp, pos| {
+                    let item = &items[pos];
+                    let selected = s.selected.as_ref() == Some(item);
+                    let next_selected = items
+                        .get(pos + 1)
+                        .is_some_and(|next| s.selected.as_ref() == Some(next));
+                    let content = match *item {
+                        SelectedItem::Credential(i) => {
+                            credential_row(s, i, selected, is_codes, is_security, t)
+                        }
+                        SelectedItem::Passkey(i) => passkey_row(s, i, selected, t),
+                        SelectedItem::Wifi(i) => wifi_row(s, i, selected, t),
+                    };
+                    let mut entry = col().w_full().child(content);
+                    if pos + 1 < count && !selected && !next_selected {
+                        entry = entry.child(el().px(4.0).child(inset_divider(48.0, t)));
+                    }
+                    entry
+                },
+            )
+            .virtual_rows_version(s.list_version())
+            .reveal_selected(true)
+            .virtual_selected_row(selected_key.as_deref())
+            .on_visible_rows(PasswordsApp::on_visible_rows);
+
+        col()
             .key("items-scroll")
             .w_full()
             .grow(1.0)
@@ -127,28 +163,8 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
             .py(6.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
-            });
-
-        let total = items.len();
-        for (pos, item) in items.iter().enumerate() {
-            let selected = s.selected.as_ref() == Some(item);
-            let next_selected = items
-                .get(pos + 1)
-                .is_some_and(|nxt| s.selected.as_ref() == Some(nxt));
-
-            let row_el = match *item {
-                SelectedItem::Credential(idx) => {
-                    credential_row(s, idx, selected, is_codes, is_security, t)
-                }
-                SelectedItem::Passkey(idx) => passkey_row(s, idx, selected, t),
-                SelectedItem::Wifi(idx) => wifi_row(s, idx, selected, t),
-            };
-            sc = sc.child(row_el);
-            if pos + 1 < total && !selected && !next_selected {
-                sc = sc.child(el().px(4.0).child(inset_divider(48.0, t)));
-            }
-        }
-        sc
+            })
+            .child(rows)
     };
 
     col()
@@ -160,6 +176,15 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
         .child(top)
         .child(divider_subtle(t))
         .child(list_body)
+}
+
+// A vault index is stable through filtering and sorting, but can be reused after a mutation.
+fn row_key(revision: u64, item: &SelectedItem) -> String {
+    match item {
+        SelectedItem::Credential(i) => format!("c{revision}-{i}"),
+        SelectedItem::Passkey(i) => format!("p{revision}-{i}"),
+        SelectedItem::Wifi(i) => format!("w{revision}-{i}"),
+    }
 }
 
 fn selected_fill(selected: bool, t: Theme) -> (Color, Color, Color) {
@@ -181,8 +206,10 @@ fn row_avatar(
 ) -> El {
     let fav = s.favicon_for(domain);
     site_avatar(
-        fav.map(|f| &f.pixels),
-        fav.map(|f| f.backdrop).unwrap_or(IconBackdrop::NeutralPlate),
+        fav.as_ref().map(|f| &f.pixels),
+        fav.as_ref()
+            .map(|f| f.backdrop)
+            .unwrap_or(IconBackdrop::NeutralPlate),
         seed,
         size,
         radius,
@@ -227,7 +254,15 @@ fn credential_row(
         .label(format!("{title} {subtitle}"))
         .focusable(true)
         .on_press(move |s: &mut PasswordsApp| s.select_item(SelectedItem::Credential(idx)))
-        .child(row_avatar(s, cred.clean_host(), &title, 34.0, 8.5, selected, t));
+        .child(row_avatar(
+            s,
+            cred.clean_host(),
+            &title,
+            34.0,
+            8.5,
+            selected,
+            t,
+        ));
 
     if is_codes {
         let period = (cred.totp_period.max(1)) as f32;

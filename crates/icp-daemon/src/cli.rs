@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::auth::{self, AuthMethod};
 use crate::fido2;
+use crate::native_messaging;
 use crate::server;
 
 pub fn run() -> i32 {
@@ -59,6 +60,10 @@ pub fn run() -> i32 {
         Some("security-info") => cmd_security_info(&paths),
         Some("upgrade-hw-key") => cmd_upgrade_hw_key(&paths),
         Some("auth") => cmd_auth(&args[1..], &paths),
+        Some("native-messaging") => native_messaging::run_stdio_host(&paths),
+        Some("install-browser-hosts") => {
+            native_messaging::cmd_install_browser_hosts(&args[1..], &paths)
+        }
         Some("-h") | Some("--help") | Some("help") => {
             print_help();
             0
@@ -545,6 +550,9 @@ fn print_help() {
          \ticp-keychaind upgrade-hw-key               Upgrade master key to TPM 2.0 or SEP\n\
          \ticp-keychaind auth <status|enroll-key|remove-key|test>\n\
          \t                                           Manage Touch ID & YubiKey FIDO2 unlock\n\
+         \ticp-keychaind native-messaging             Run WebExtensions Native Messaging stdio host\n\
+         \ticp-keychaind install-browser-hosts [--chrome-extension-id ID]\n\
+         \t                                           Install Chrome/Firefox Native Messaging manifests\n\
          \ticp-keychaind passkeys available           Check passkeys availability (Cirrus)\n\
          \ticp-keychaind passkeys list --rp-id RP     List matching passkeys (Cirrus)\n\
          \ticp-keychaind passkeys sign ...            Sign WebAuthn assertion (Cirrus)\n\
