@@ -21,6 +21,8 @@ use icp_vault::paths::IcpPaths;
 use icp_vault::store::{Passkey, VaultIo, decode_b64url_flexible, normalize_rp_id};
 use serde_json::{Value, json};
 
+use crate::auth::{self, AuthMethod};
+use crate::fido2;
 use crate::server;
 
 pub fn run() -> i32 {
@@ -56,6 +58,7 @@ pub fn run() -> i32 {
         Some("sync") => cmd_sync(&args[1..], &paths),
         Some("security-info") => cmd_security_info(&paths),
         Some("upgrade-hw-key") => cmd_upgrade_hw_key(&paths),
+        Some("auth") => cmd_auth(&args[1..], &paths),
         Some("-h") | Some("--help") | Some("help") => {
             print_help();
             0
@@ -362,6 +365,125 @@ fn cmd_upgrade_hw_key(paths: &IcpPaths) -> i32 {
     }
 }
 
+fn cmd_auth(args: &[String], paths: &IcpPaths) -> i32 {
+    match args.first().map(String::as_str) {
+        None | Some("status") => {
+            let km = KeyManager::new(paths.clone());
+            let io = VaultIo::new(&km);
+            let cfg = io.load_daemon_config();
+            let caps = auth::probe_capabilities();
+            let out = json!({
+                "ok": true,
+                "touch_id_available": caps.touch_id.available,
+                "touch_id_enrolled": caps.touch_id.enrolled,
+                "touch_id_detail": caps.touch_id.detail,
+                "touch_id_enabled": cfg.touch_id_enabled,
+                "security_key_enabled": cfg.security_key_enabled,
+                "allow_password_fallback": cfg.allow_password_fallback,
+                "fido2_devices": caps.fido2_devices,
+                "security_keys": cfg.security_keys.iter().map(|k| json!({
+                    "id": k.id,
+                    "label": k.label,
+                    "product_name": k.product_name,
+                    "aaguid": k.aaguid,
+                    "sign_count": k.sign_count,
+                    "requires_uv": k.requires_uv,
+                })).collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            0
+        }
+        Some("enroll-key") => {
+            let label = parse_flag_value(args, "--label");
+            let pin = parse_flag_value(args, "--pin");
+            let require_uv = args.iter().any(|a| a == "--require-uv");
+            eprintln!("Touch your YubiKey / FIDO2 Security Key when it blinks...");
+            let user = auth::current_username();
+            match fido2::enroll_security_key(label.as_deref(), pin.as_deref(), require_uv, &user) {
+                Ok(key) => {
+                    let km = KeyManager::new(paths.clone());
+                    let io = VaultIo::new(&km);
+                    let mut cfg = io.load_daemon_config();
+                    cfg.security_keys.retain(|k| k.id != key.id);
+                    cfg.security_keys.push(key.clone());
+                    cfg.security_key_enabled = true;
+                    if let Err(e) = io.save_daemon_config(&cfg) {
+                        eprintln!("error: failed to save config: {e}");
+                        return 1;
+                    }
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "id": key.id,
+                            "label": key.label,
+                            "product_name": key.product_name,
+                            "aaguid": key.aaguid,
+                            "requires_uv": key.requires_uv,
+                        }))
+                        .unwrap_or_default()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    1
+                }
+            }
+        }
+        Some("remove-key") => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: icp-keychaind auth remove-key <KEY_ID>");
+                return 2;
+            };
+            let km = KeyManager::new(paths.clone());
+            let io = VaultIo::new(&km);
+            let mut cfg = io.load_daemon_config();
+            let before = cfg.security_keys.len();
+            cfg.security_keys.retain(|k| k.id != *id);
+            if cfg.security_keys.len() == before {
+                eprintln!("error: security key {id:?} not found");
+                return 1;
+            }
+            if let Err(e) = io.save_daemon_config(&cfg) {
+                eprintln!("error: failed to save config: {e}");
+                return 1;
+            }
+            println!("{{\"ok\":true,\"removed\":{id:?}}}");
+            0
+        }
+        Some("test") => {
+            let method = AuthMethod::parse(args.get(1).map(String::as_str));
+            let pin = parse_flag_value(args, "--pin");
+            let km = KeyManager::new(paths.clone());
+            let io = VaultIo::new(&km);
+            let cfg = io.load_daemon_config();
+            match auth::authenticate(method, "Test Passwords unlock", &cfg, pin.as_deref()) {
+                Ok(ok) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "method_used": ok.method_used,
+                            "key_label": ok.key_label,
+                        }))
+                        .unwrap_or_default()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e.message);
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: icp-keychaind auth <status|enroll-key [--label NAME] [--pin PIN]|remove-key ID|test [auto|touch_id|security_key|password]>");
+            2
+        }
+    }
+}
+
 fn rpc_call(paths: &IcpPaths, payload: &Value, timeout: Duration) -> Result<Value, String> {
     let candidates = [paths.socket_path(), paths.keychain_socket_path()];
     let mut stream = None;
@@ -421,6 +543,8 @@ fn print_help() {
          \ticp-keychaind sync                         Sync vault & passkeys from iCloud\n\
          \ticp-keychaind security-info                Inspect TPM 2.0 / SEP / keyring status\n\
          \ticp-keychaind upgrade-hw-key               Upgrade master key to TPM 2.0 or SEP\n\
+         \ticp-keychaind auth <status|enroll-key|remove-key|test>\n\
+         \t                                           Manage Touch ID & YubiKey FIDO2 unlock\n\
          \ticp-keychaind passkeys available           Check passkeys availability (Cirrus)\n\
          \ticp-keychaind passkeys list --rp-id RP     List matching passkeys (Cirrus)\n\
          \ticp-keychaind passkeys sign ...            Sign WebAuthn assertion (Cirrus)\n\

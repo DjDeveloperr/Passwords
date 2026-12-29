@@ -7,6 +7,36 @@ use serde::{Deserialize, Serialize};
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
+pub struct SecurityKeyInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub product_name: String,
+    #[serde(default)]
+    pub aaguid: String,
+    #[serde(default)]
+    pub added_at: i64,
+    #[serde(default)]
+    pub last_used_at: i64,
+    #[serde(default)]
+    pub requires_uv: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Fido2DeviceSummary {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub accessible: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct DaemonStatus {
     #[serde(default)]
     pub ok: bool,
@@ -51,7 +81,45 @@ pub struct DaemonStatus {
     #[serde(default)]
     pub security_detail: String,
     #[serde(default)]
+    pub touch_id_available: bool,
+    #[serde(default)]
+    pub touch_id_enrolled: bool,
+    #[serde(default)]
+    pub touch_id_detail: String,
+    #[serde(default = "default_true_bool")]
+    pub touch_id_enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub security_key_enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub allow_password_fallback: bool,
+    #[serde(default)]
+    pub security_keys: Vec<SecurityKeyInfo>,
+    #[serde(default)]
+    pub fido2_devices: Vec<Fido2DeviceSummary>,
+    #[serde(default)]
     pub error: Option<String>,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+impl DaemonStatus {
+    pub fn touch_id_ready(&self) -> bool {
+        self.touch_id_available && self.touch_id_enrolled && self.touch_id_enabled
+    }
+
+    pub fn security_key_ready(&self) -> bool {
+        self.security_key_enabled && !self.security_keys.is_empty()
+    }
+
+    pub fn connected_fido2_name(&self) -> Option<&str> {
+        self.fido2_devices
+            .iter()
+            .find(|d| d.accessible)
+            .or_else(|| self.fido2_devices.first())
+            .map(|d| d.name.as_str())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -708,6 +776,26 @@ pub fn mock_vault_and_status() -> (DaemonStatus, VaultData) {
         tpm_available: true,
         sep_available: false,
         security_detail: "TPM 2.0 sealed master key".into(),
+        touch_id_available: false,
+        touch_id_enrolled: false,
+        touch_id_detail: "Not available on this device".into(),
+        touch_id_enabled: true,
+        security_key_enabled: true,
+        allow_password_fallback: true,
+        security_keys: vec![SecurityKeyInfo {
+            id: "mock-yk5".into(),
+            label: "YubiKey 5C NFC".into(),
+            product_name: "YubiKey 5 Series".into(),
+            aaguid: "2fc0579f-8113-47ea-b116-bb5a8db9202a".into(),
+            added_at: now - 86400 * 5,
+            last_used_at: now - 3600,
+            requires_uv: false,
+        }],
+        fido2_devices: vec![Fido2DeviceSummary {
+            path: "/dev/hidraw0".into(),
+            name: "YubiKey 5 Series".into(),
+            accessible: true,
+        }],
         error: None,
     };
 

@@ -1338,6 +1338,29 @@ impl RateLimitState {
 
 // ── Daemon config (`daemon.json`) ───────────────────────────────────────────
 
+/// An enrolled FIDO2 / WebAuthn hardware security key (YubiKey, SoloKey, etc.)
+/// authorized to unlock the local Passwords vault via CTAP2 cryptographic assertion.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EnrolledSecurityKey {
+    pub id: String,
+    pub label: String,
+    pub credential_id_b64: String,
+    /// Uncompressed NIST P-256 public key (`0x04 || X || Y`, 65 bytes), base64-encoded.
+    pub public_key_x963_b64: String,
+    #[serde(default)]
+    pub aaguid: String,
+    #[serde(default)]
+    pub product_name: String,
+    #[serde(default)]
+    pub sign_count: u32,
+    #[serde(default)]
+    pub added_at: i64,
+    #[serde(default)]
+    pub last_used_at: i64,
+    #[serde(default)]
+    pub requires_uv: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonConfig {
     #[serde(default = "default_idle_lock")]
@@ -1348,6 +1371,14 @@ pub struct DaemonConfig {
     pub auto_sync_minutes: u32,
     #[serde(default = "default_true")]
     pub allow_writes: bool,
+    #[serde(default = "default_true")]
+    pub touch_id_enabled: bool,
+    #[serde(default = "default_true")]
+    pub security_key_enabled: bool,
+    #[serde(default = "default_true")]
+    pub allow_password_fallback: bool,
+    #[serde(default)]
+    pub security_keys: Vec<EnrolledSecurityKey>,
 }
 
 fn default_idle_lock() -> u32 {
@@ -1367,6 +1398,10 @@ impl Default for DaemonConfig {
             require_auth_on_reveal: true,
             auto_sync_minutes: default_auto_sync(),
             allow_writes: true,
+            touch_id_enabled: true,
+            security_key_enabled: true,
+            allow_password_fallback: true,
+            security_keys: Vec::new(),
         }
     }
 }

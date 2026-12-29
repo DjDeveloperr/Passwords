@@ -983,7 +983,7 @@ dependencies = [
 [[package]]
 name = "cupertino-kit"
 version = "0.1.0"
-source = "git+https://github.com/DjDeveloperr/cupertino-kit?branch=main#782998a468242e5a4cf3da4bf4c084899a954962"
+source = "git+https://github.com/DjDeveloperr/cupertino-kit?branch=main#5c3b49ca378661028e8aa88c12b5521c58521e51"
 dependencies = [
  "libglass",
  "rune",
@@ -1865,15 +1865,22 @@ dependencies = [
 name = "icp-daemon"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "base64 0.22.1",
+ "cbc",
+ "hkdf",
+ "hmac",
  "icp-client",
  "icp-crypto",
  "icp-proto",
  "icp-vault",
  "libc",
+ "p256",
  "plist",
+ "rand 0.8.8",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",

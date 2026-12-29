@@ -27,7 +27,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
 use zeroize::Zeroize;
 
-use crate::auth;
+use crate::auth::{self, AuthMethod};
+use crate::fido2;
 
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
 
@@ -216,6 +217,35 @@ impl DaemonState {
             rl.last_error.clone()
         };
 
+        let caps = auth::probe_capabilities();
+        let security_keys: Vec<Value> = self
+            .config
+            .security_keys
+            .iter()
+            .map(|k| {
+                json!({
+                    "id": k.id,
+                    "label": k.label,
+                    "product_name": k.product_name,
+                    "aaguid": k.aaguid,
+                    "added_at": k.added_at,
+                    "last_used_at": k.last_used_at,
+                    "requires_uv": k.requires_uv,
+                })
+            })
+            .collect();
+        let fido2_devices: Vec<Value> = caps
+            .fido2_devices
+            .iter()
+            .map(|d| {
+                json!({
+                    "path": d.path,
+                    "name": d.name,
+                    "accessible": d.accessible,
+                })
+            })
+            .collect();
+
         json!({
             "ok": true,
             "logged_in": logged_in,
@@ -240,6 +270,14 @@ impl DaemonState {
             "security_detail": sec.security_label,
             "mlock_active": sec.mlock_active,
             "upgrade_available": sec.upgrade_available,
+            "touch_id_available": caps.touch_id.available,
+            "touch_id_enrolled": caps.touch_id.enrolled,
+            "touch_id_detail": caps.touch_id.detail,
+            "touch_id_enabled": self.config.touch_id_enabled,
+            "security_key_enabled": self.config.security_key_enabled,
+            "allow_password_fallback": self.config.allow_password_fallback,
+            "security_keys": security_keys,
+            "fido2_devices": fido2_devices,
         })
     }
 }
@@ -491,6 +529,8 @@ pub async fn dispatch(req: Value, state: &Arc<Mutex<DaemonState>>) -> Value {
         "passkey_list" => handle_passkey_list(&req, state).await,
         "passkey_sign" => handle_passkey_sign(&req, state).await,
         "upgrade_hw_key" => handle_upgrade_hw_key(state).await,
+        "fido2_enroll" => handle_fido2_enroll(&req, state).await,
+        "fido2_remove" => handle_fido2_remove(&req, state).await,
         other => err_json(&format!("unknown op {other:?}")),
     }
 }
@@ -623,36 +663,80 @@ async fn handle_auth_check(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Valu
         .and_then(|v| v.as_str())
         .unwrap_or("Unlock iCloud Passwords")
         .to_string();
+    let method = AuthMethod::parse(req.get("method").and_then(|v| v.as_str()));
+    let mut pin = req
+        .get("pin")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
 
-    let require_auth = {
+    let cfg = {
         let st = state.lock().await;
-        st.config.require_auth_on_reveal
+        st.config.clone()
     };
 
-    if !require_auth {
+    if !cfg.require_auth_on_reveal && method == AuthMethod::Auto {
+        if let Some(p) = pin.as_mut() {
+            p.zeroize();
+        }
         let mut st = state.lock().await;
         st.unlocked = true;
         st.touch();
-        return json!({ "ok": true, "authenticated": true });
+        return json!({ "ok": true, "authenticated": true, "method_used": "none" });
     }
 
-    let res = tokio::task::spawn_blocking(move || auth::authenticate_user(&reason))
-        .await
-        .unwrap_or_else(|e| Err(format!("auth task error: {e}")));
+    let res = tokio::task::spawn_blocking(move || {
+        let out = auth::authenticate(method, &reason, &cfg, pin.as_deref());
+        if let Some(mut p) = pin {
+            p.zeroize();
+        }
+        out
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(auth::AuthFailure {
+            message: format!("auth task error: {e}"),
+            pin_required: false,
+        })
+    });
 
     match res {
-        Ok(()) => {
+        Ok(ok) => {
             let mut st = state.lock().await;
             st.unlocked = true;
             st.touch();
-            json!({ "ok": true, "authenticated": true })
+            if let Some(ref key_id) = ok.key_id {
+                let now = now_unix() as i64;
+                if let Some(entry) = st.config.security_keys.iter_mut().find(|k| &k.id == key_id) {
+                    if let Some(sc) = ok.new_sign_count {
+                        if sc > entry.sign_count {
+                            entry.sign_count = sc;
+                        }
+                    }
+                    entry.last_used_at = now;
+                    let _ = st.io().save_daemon_config(&st.config);
+                }
+            }
+            json!({
+                "ok": true,
+                "authenticated": true,
+                "method_used": ok.method_used,
+                "key_label": ok.key_label,
+            })
         }
-        Err(e) => json!({ "ok": false, "authenticated": false, "error": e }),
+        Err(e) => json!({
+            "ok": false,
+            "authenticated": false,
+            "pin_required": e.pin_required,
+            "error": e.message,
+        }),
     }
 }
 
 async fn handle_set_config(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Value {
     let mut st = state.lock().await;
+    if st.config.require_auth_on_reveal && !st.unlocked {
+        return auth_required_json();
+    }
     if let Some(v) = req.get("require_auth").and_then(|v| v.as_bool()) {
         st.config.require_auth_on_reveal = v;
         if !v {
@@ -664,6 +748,116 @@ async fn handle_set_config(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Valu
     }
     if let Some(v) = req.get("idle_lock_minutes").and_then(|v| v.as_u64()) {
         st.config.idle_lock_minutes = v as u32;
+    }
+    if let Some(v) = req.get("touch_id_enabled").and_then(|v| v.as_bool()) {
+        st.config.touch_id_enabled = v;
+    }
+    if let Some(v) = req.get("security_key_enabled").and_then(|v| v.as_bool()) {
+        st.config.security_key_enabled = v;
+    }
+    if let Some(v) = req.get("allow_password_fallback").and_then(|v| v.as_bool()) {
+        st.config.allow_password_fallback = v;
+    }
+    if let Err(e) = st.io().save_daemon_config(&st.config) {
+        return err_json(&format!("failed to save daemon config: {e}"));
+    }
+    st.status_json()
+}
+
+async fn handle_fido2_enroll(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Value {
+    {
+        let mut st = state.lock().await;
+        st.maybe_idle_lock();
+        if st.config.require_auth_on_reveal && !st.unlocked {
+            return auth_required_json();
+        }
+    }
+
+    let label = req
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let pin = req
+        .get("pin")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+    let require_uv = req
+        .get("require_uv")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let username = auth::current_username();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let out = fido2::enroll_security_key(label.as_deref(), pin.as_deref(), require_uv, &username);
+        if let Some(mut p) = pin {
+            p.zeroize();
+        }
+        out
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(fido2::Fido2Error {
+            message: format!("enroll task error: {e}"),
+            pin_required: false,
+            ctap_status: None,
+        })
+    });
+
+    match res {
+        Ok(key) => {
+            let mut st = state.lock().await;
+            st.config.security_keys.retain(|k| k.id != key.id);
+            st.config.security_keys.push(key.clone());
+            st.config.security_key_enabled = true;
+            if let Err(e) = st.io().save_daemon_config(&st.config) {
+                return err_json(&format!("failed to save enrolled Security Key: {e}"));
+            }
+            let mut status = st.status_json();
+            if let Some(obj) = status.as_object_mut() {
+                obj.insert(
+                    "enrolled_key".into(),
+                    json!({
+                        "id": key.id,
+                        "label": key.label,
+                        "product_name": key.product_name,
+                        "requires_uv": key.requires_uv,
+                    }),
+                );
+            }
+            status
+        }
+        Err(e) => json!({
+            "ok": false,
+            "pin_required": e.pin_required,
+            "error": e.message,
+        }),
+    }
+}
+
+async fn handle_fido2_remove(req: &Value, state: &Arc<Mutex<DaemonState>>) -> Value {
+    let mut st = state.lock().await;
+    st.maybe_idle_lock();
+    if st.config.require_auth_on_reveal && !st.unlocked {
+        return auth_required_json();
+    }
+    let id = req
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if id.is_empty() {
+        return err_json("missing security key id");
+    }
+    let before = st.config.security_keys.len();
+    st.config.security_keys.retain(|k| k.id != id);
+    if st.config.security_keys.len() == before {
+        return err_json("security key not found");
+    }
+    // Safety guard: never leave the user with zero enabled unlock methods.
+    if st.config.security_keys.is_empty() && !auth::probe_capabilities().touch_id.enrolled {
+        st.config.allow_password_fallback = true;
     }
     if let Err(e) = st.io().save_daemon_config(&st.config) {
         return err_json(&format!("failed to save daemon config: {e}"));

@@ -221,10 +221,7 @@ pub fn view(s: &PasswordsApp, width: f32, t: Theme) -> El {
                         "Settings (Ctrl+,)",
                         t,
                     )
-                    .on_press(|s: &mut PasswordsApp| {
-                        s.settings_open = true;
-                        s.confirm_signout = false;
-                    }),
+                    .on_press(|s: &mut PasswordsApp| s.open_settings()),
                 ),
         );
 

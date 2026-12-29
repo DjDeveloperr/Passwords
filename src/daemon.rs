@@ -245,21 +245,126 @@ pub fn refresh_totp_codes() -> Result<Vec<TotpCodeUpdate>, String> {
     Ok(parsed.codes)
 }
 
-pub fn auth_check(reason: &str) -> Result<bool, String> {
-    let val = rpc(
-        json!({ "op": "auth_check", "reason": reason }),
-        Duration::from_secs(65),
-    )?;
+#[derive(Clone, Debug)]
+pub struct AuthSuccessInfo {
+    pub method_used: String,
+    pub key_label: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthErrorInfo {
+    pub message: String,
+    pub pin_required: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ConfigPatch {
+    pub require_auth: Option<bool>,
+    pub auto_sync_minutes: Option<u32>,
+    pub idle_lock_minutes: Option<u32>,
+    pub touch_id_enabled: Option<bool>,
+    pub security_key_enabled: Option<bool>,
+    pub allow_password_fallback: Option<bool>,
+}
+
+pub fn auth_check(
+    reason: &str,
+    method: Option<&str>,
+    pin: Option<&str>,
+) -> Result<AuthSuccessInfo, AuthErrorInfo> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".into(), Value::String("auth_check".into()));
+    payload.insert("reason".into(), Value::String(reason.to_owned()));
+    if let Some(m) = method.filter(|s| !s.is_empty()) {
+        payload.insert("method".into(), Value::String(m.to_owned()));
+    }
+    if let Some(p) = pin.filter(|s| !s.is_empty()) {
+        payload.insert("pin".into(), Value::String(p.to_owned()));
+    }
+    let val = rpc(Value::Object(payload), Duration::from_secs(65)).map_err(|e| AuthErrorInfo {
+        message: e,
+        pin_required: false,
+    })?;
     if val.get("ok").and_then(Value::as_bool) == Some(true)
         && val.get("authenticated").and_then(Value::as_bool) == Some(true)
     {
-        return Ok(true);
+        return Ok(AuthSuccessInfo {
+            method_used: val
+                .get("method_used")
+                .and_then(Value::as_str)
+                .unwrap_or("password")
+                .to_owned(),
+            key_label: val
+                .get("key_label")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+        });
     }
     let err = val
         .get("error")
         .and_then(Value::as_str)
         .unwrap_or("Authentication cancelled");
-    Err(err.to_owned())
+    let pin_required = val
+        .get("pin_required")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Err(AuthErrorInfo {
+        message: err.to_owned(),
+        pin_required,
+    })
+}
+
+pub fn fido2_enroll(
+    label: Option<&str>,
+    pin: Option<&str>,
+    require_uv: bool,
+) -> Result<DaemonStatus, AuthErrorInfo> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".into(), Value::String("fido2_enroll".into()));
+    if let Some(l) = label.map(str::trim).filter(|s| !s.is_empty()) {
+        payload.insert("label".into(), Value::String(l.to_owned()));
+    }
+    if let Some(p) = pin.filter(|s| !s.is_empty()) {
+        payload.insert("pin".into(), Value::String(p.to_owned()));
+    }
+    payload.insert("require_uv".into(), Value::Bool(require_uv));
+
+    let val = rpc(Value::Object(payload), Duration::from_secs(50)).map_err(|e| AuthErrorInfo {
+        message: e,
+        pin_required: false,
+    })?;
+    if val.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(AuthErrorInfo {
+            message: val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to enroll Security Key")
+                .to_owned(),
+            pin_required: val
+                .get("pin_required")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+    serde_json::from_value(val).map_err(|e| AuthErrorInfo {
+        message: format!("enroll decode error: {e}"),
+        pin_required: false,
+    })
+}
+
+pub fn fido2_remove(id: &str) -> Result<DaemonStatus, String> {
+    let val = rpc(
+        json!({ "op": "fido2_remove", "id": id }),
+        Duration::from_secs(10),
+    )?;
+    if val.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(val
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Failed to remove Security Key")
+            .to_owned());
+    }
+    serde_json::from_value(val).map_err(|e| format!("remove decode error: {e}"))
 }
 
 pub fn sync_now() -> Result<DaemonStatus, String> {
@@ -283,21 +388,26 @@ pub fn lock_now() -> Result<DaemonStatus, String> {
     serde_json::from_value(val).map_err(|e| format!("lock decode error: {e}"))
 }
 
-pub fn set_config(
-    require_auth: Option<bool>,
-    auto_sync_minutes: Option<u32>,
-    idle_lock_minutes: Option<u32>,
-) -> Result<DaemonStatus, String> {
+pub fn set_config(patch: ConfigPatch) -> Result<DaemonStatus, String> {
     let mut obj = serde_json::Map::new();
     obj.insert("op".into(), Value::String("set_config".into()));
-    if let Some(v) = require_auth {
+    if let Some(v) = patch.require_auth {
         obj.insert("require_auth".into(), Value::Bool(v));
     }
-    if let Some(v) = auto_sync_minutes {
+    if let Some(v) = patch.auto_sync_minutes {
         obj.insert("auto_sync_minutes".into(), Value::from(v));
     }
-    if let Some(v) = idle_lock_minutes {
+    if let Some(v) = patch.idle_lock_minutes {
         obj.insert("idle_lock_minutes".into(), Value::from(v));
+    }
+    if let Some(v) = patch.touch_id_enabled {
+        obj.insert("touch_id_enabled".into(), Value::Bool(v));
+    }
+    if let Some(v) = patch.security_key_enabled {
+        obj.insert("security_key_enabled".into(), Value::Bool(v));
+    }
+    if let Some(v) = patch.allow_password_fallback {
+        obj.insert("allow_password_fallback".into(), Value::Bool(v));
     }
     let val = rpc(Value::Object(obj), Duration::from_secs(5))?;
     serde_json::from_value(val).map_err(|e| format!("config decode error: {e}"))

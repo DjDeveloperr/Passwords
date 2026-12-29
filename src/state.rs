@@ -9,7 +9,9 @@ use rune::edit::SecretInput;
 use rune::{SecretCopy, TextEdit, Tx, Waker};
 use serde::{Deserialize, Serialize};
 
-use crate::daemon::{self, LoginOutcome, VaultLoadError};
+use crate::daemon::{
+    self, AuthErrorInfo, AuthSuccessInfo, ConfigPatch, LoginOutcome, VaultLoadError,
+};
 use crate::favicons::{CachedFavicon, FaviconStore};
 use crate::model::{
     Category, CredentialItem, DaemonStatus, EscrowBottle, SecurityReport, SelectedItem, SortMode,
@@ -122,12 +124,15 @@ pub enum DeleteTarget {
 
 pub enum BgEvent {
     BootStatus(Result<DaemonStatus, String>),
+    StatusRefreshed(Result<DaemonStatus, String>),
     VaultLoaded(Result<VaultData, VaultLoadError>),
     TotpRefreshed(Result<Vec<TotpCodeUpdate>, String>),
     SyncFinished(Result<DaemonStatus, String>),
-    AuthFinished(Result<bool, String>),
+    AuthFinished(Result<AuthSuccessInfo, AuthErrorInfo>),
     LockFinished(Result<DaemonStatus, String>),
     ConfigUpdated(Result<DaemonStatus, String>),
+    Fido2Enrolled(Result<DaemonStatus, AuthErrorInfo>),
+    Fido2Removed(Result<DaemonStatus, String>),
     LoginResult(LoginOutcome),
     LogoutFinished(Result<DaemonStatus, String>),
     PasswordCreated(Result<CredentialItem, String>),
@@ -169,11 +174,20 @@ pub struct PasswordsApp {
 
     // Lock screen
     pub unlock_busy: bool,
+    pub unlock_method: Option<String>,
+    pub unlock_pin: SecretInput,
+    pub unlock_pin_required: bool,
     pub unlock_error: Option<String>,
 
     // Settings sheet
     pub settings_open: bool,
     pub confirm_signout: bool,
+    pub fido2_adding: bool,
+    pub fido2_label: TextEdit,
+    pub fido2_pin: SecretInput,
+    pub fido2_pin_needed: bool,
+    pub fido2_busy: bool,
+    pub fido2_error: Option<String>,
 
     // Password create / edit sheet
     pub editor_open: bool,
@@ -245,9 +259,18 @@ impl PasswordsApp {
             onboarding_message: String::new(),
             onboarding_error: None,
             unlock_busy: false,
+            unlock_method: None,
+            unlock_pin: SecretInput::default(),
+            unlock_pin_required: false,
             unlock_error: None,
             settings_open: false,
             confirm_signout: false,
+            fido2_adding: false,
+            fido2_label: TextEdit::default(),
+            fido2_pin: SecretInput::default(),
+            fido2_pin_needed: false,
+            fido2_busy: false,
+            fido2_error: None,
             editor_open: false,
             editor_mode: EditorMode::Create,
             ed_domain: TextEdit::default(),
@@ -619,25 +642,77 @@ impl PasswordsApp {
         });
     }
 
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.confirm_signout = false;
+        self.fido2_error = None;
+        self.refresh_status();
+        self.dirty = true;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.confirm_signout = false;
+        self.fido2_adding = false;
+        self.fido2_pin.clear();
+        self.fido2_pin_needed = false;
+        self.fido2_error = None;
+        self.dirty = true;
+    }
+
+    pub fn refresh_status(&mut self) {
+        if self.mock {
+            return;
+        }
+        self.spawn_bg(|tx| {
+            let res = daemon::get_status();
+            let _ = tx.send(BgEvent::StatusRefreshed(res));
+        });
+    }
+
     pub fn trigger_unlock(&mut self) {
+        let method = if self.status.touch_id_ready() {
+            "touch_id"
+        } else if self.status.security_key_ready() {
+            "security_key"
+        } else {
+            "auto"
+        };
+        self.trigger_unlock_with(method);
+    }
+
+    pub fn trigger_unlock_with(&mut self, method: &str) {
         if self.unlock_busy {
             return;
         }
         self.unlock_error = None;
+        if method != "security_key" {
+            self.unlock_pin_required = false;
+        }
         if self.mock {
             self.screen = Screen::Vault;
             self.status.locked = false;
+            self.unlock_pin.clear();
+            self.unlock_pin_required = false;
             self.show_toast("Unlocked Passwords", ToastKind::Success);
             return;
         }
         self.unlock_busy = true;
+        self.unlock_method = Some(method.to_owned());
+        let method_owned = method.to_owned();
+        let pin = if method == "security_key" {
+            let p = self.unlock_pin.expose_secret(|s| s.to_owned());
+            (!p.trim().is_empty()).then_some(p)
+        } else {
+            None
+        };
         self.dirty = true;
-        self.spawn_bg(|tx| {
-            let res = if daemon::get_status().map(|s| s.require_auth).unwrap_or(false) {
-                daemon::auth_check("Unlock iCloud Passwords")
-            } else {
-                Ok(true)
-            };
+        self.spawn_bg(move |tx| {
+            let res = daemon::auth_check(
+                "Unlock iCloud Passwords",
+                Some(method_owned.as_str()),
+                pin.as_deref(),
+            );
             let _ = tx.send(BgEvent::AuthFinished(res));
         });
     }
@@ -648,22 +723,139 @@ impl PasswordsApp {
         auto_sync_minutes: Option<u32>,
         idle_lock_minutes: Option<u32>,
     ) {
+        self.apply_config_patch(ConfigPatch {
+            require_auth,
+            auto_sync_minutes,
+            idle_lock_minutes,
+            ..Default::default()
+        });
+    }
+
+    pub fn update_auth_config(
+        &mut self,
+        touch_id_enabled: Option<bool>,
+        security_key_enabled: Option<bool>,
+        allow_password_fallback: Option<bool>,
+    ) {
+        self.apply_config_patch(ConfigPatch {
+            touch_id_enabled,
+            security_key_enabled,
+            allow_password_fallback,
+            ..Default::default()
+        });
+    }
+
+    fn apply_config_patch(&mut self, patch: ConfigPatch) {
         if self.mock {
-            if let Some(v) = require_auth {
+            if let Some(v) = patch.require_auth {
                 self.status.require_auth = v;
             }
-            if let Some(v) = auto_sync_minutes {
+            if let Some(v) = patch.auto_sync_minutes {
                 self.status.auto_sync_minutes = v;
             }
-            if let Some(v) = idle_lock_minutes {
+            if let Some(v) = patch.idle_lock_minutes {
                 self.status.idle_lock_minutes = v;
+            }
+            if let Some(v) = patch.touch_id_enabled {
+                self.status.touch_id_enabled = v;
+            }
+            if let Some(v) = patch.security_key_enabled {
+                self.status.security_key_enabled = v;
+            }
+            if let Some(v) = patch.allow_password_fallback {
+                self.status.allow_password_fallback = v;
             }
             self.dirty = true;
             return;
         }
         self.spawn_bg(move |tx| {
-            let res = daemon::set_config(require_auth, auto_sync_minutes, idle_lock_minutes);
+            let res = daemon::set_config(patch);
             let _ = tx.send(BgEvent::ConfigUpdated(res));
+        });
+    }
+
+    pub fn start_enroll_security_key(&mut self) {
+        self.fido2_adding = true;
+        self.fido2_error = None;
+        self.fido2_pin.clear();
+        self.fido2_pin_needed = false;
+        let suggested = self
+            .status
+            .connected_fido2_name()
+            .unwrap_or("YubiKey")
+            .to_owned();
+        self.fido2_label = TextEdit::new(suggested);
+        self.refresh_status();
+        self.dirty = true;
+    }
+
+    pub fn cancel_enroll_security_key(&mut self) {
+        self.fido2_adding = false;
+        self.fido2_busy = false;
+        self.fido2_pin.clear();
+        self.fido2_pin_needed = false;
+        self.fido2_error = None;
+        self.dirty = true;
+    }
+
+    pub fn submit_enroll_security_key(&mut self) {
+        if self.fido2_busy {
+            return;
+        }
+        let label = self.fido2_label.text.trim().to_owned();
+        let pin = self.fido2_pin.expose_secret(|s| s.to_owned());
+        let pin_opt = (!pin.trim().is_empty()).then_some(pin);
+
+        if self.mock {
+            let now = unix_now_f64() as i64;
+            let idx = self.status.security_keys.len() + 1;
+            self.status.security_keys.push(crate::model::SecurityKeyInfo {
+                id: format!("mock-key-{idx}"),
+                label: if label.is_empty() {
+                    format!("YubiKey #{idx}")
+                } else {
+                    label
+                },
+                product_name: "YubiKey 5 Series".into(),
+                aaguid: String::new(),
+                added_at: now,
+                last_used_at: now,
+                requires_uv: false,
+            });
+            self.fido2_adding = false;
+            self.fido2_pin.clear();
+            self.show_toast("Security Key Enrolled", ToastKind::Success);
+            return;
+        }
+
+        self.fido2_busy = true;
+        self.fido2_error = None;
+        self.dirty = true;
+        self.spawn_bg(move |tx| {
+            let res = daemon::fido2_enroll(
+                (!label.is_empty()).then_some(label.as_str()),
+                pin_opt.as_deref(),
+                false,
+            );
+            let _ = tx.send(BgEvent::Fido2Enrolled(res));
+        });
+    }
+
+    pub fn remove_security_key(&mut self, id: String) {
+        if self.fido2_busy {
+            return;
+        }
+        if self.mock {
+            self.status.security_keys.retain(|k| k.id != id);
+            self.show_toast("Security Key Removed", ToastKind::Info);
+            return;
+        }
+        self.fido2_busy = true;
+        self.fido2_error = None;
+        self.dirty = true;
+        self.spawn_bg(move |tx| {
+            let res = daemon::fido2_remove(&id);
+            let _ = tx.send(BgEvent::Fido2Removed(res));
         });
     }
 
@@ -1133,6 +1325,10 @@ impl PasswordsApp {
             BgEvent::BootStatus(Err(err)) => {
                 self.screen = Screen::DaemonError(err);
             }
+            BgEvent::StatusRefreshed(Ok(st)) => {
+                self.status = st;
+            }
+            BgEvent::StatusRefreshed(Err(_)) => {}
             BgEvent::VaultLoaded(Ok(vault)) => {
                 self.security = SecurityReport::analyze(&vault.credentials);
                 self.vault = vault;
@@ -1185,24 +1381,40 @@ impl PasswordsApp {
                 self.syncing = false;
                 self.show_toast(err, ToastKind::Error);
             }
-            BgEvent::AuthFinished(Ok(true)) => {
+            BgEvent::AuthFinished(Ok(info)) => {
                 self.unlock_busy = false;
+                self.unlock_method = None;
+                self.unlock_pin.clear();
+                self.unlock_pin_required = false;
                 self.unlock_error = None;
+                let msg = match info.method_used.as_str() {
+                    "touch_id" => "Unlocked with Touch ID".to_owned(),
+                    "security_key" => match info.key_label {
+                        Some(lbl) if !lbl.is_empty() => format!("Unlocked with {lbl}"),
+                        _ => "Unlocked with Security Key".to_owned(),
+                    },
+                    _ => "Unlocked Passwords".to_owned(),
+                };
+                self.show_toast(msg, ToastKind::Success);
                 self.fetch_vault();
-            }
-            BgEvent::AuthFinished(Ok(false)) => {
-                self.unlock_busy = false;
-                self.unlock_error = Some("Authentication was not completed.".into());
             }
             BgEvent::AuthFinished(Err(err)) => {
                 self.unlock_busy = false;
-                self.unlock_error = Some(err);
+                self.unlock_method = None;
+                if err.pin_required {
+                    self.unlock_pin_required = true;
+                }
+                self.unlock_error = Some(err.message);
+                self.refresh_status();
             }
             BgEvent::LockFinished(Ok(st)) => {
                 self.status = st;
                 self.vault = VaultData::default();
                 self.security = SecurityReport::default();
                 self.selected = None;
+                self.unlock_pin.clear();
+                self.unlock_pin_required = false;
+                self.unlock_error = None;
                 self.screen = Screen::Locked;
                 self.show_toast("Vault Locked", ToastKind::Info);
             }
@@ -1215,6 +1427,33 @@ impl PasswordsApp {
             }
             BgEvent::ConfigUpdated(Err(err)) => {
                 self.show_toast(err, ToastKind::Error);
+            }
+            BgEvent::Fido2Enrolled(Ok(st)) => {
+                self.fido2_busy = false;
+                self.fido2_adding = false;
+                self.fido2_pin.clear();
+                self.fido2_pin_needed = false;
+                self.fido2_error = None;
+                self.status = st;
+                self.show_toast("Security Key Enrolled", ToastKind::Success);
+            }
+            BgEvent::Fido2Enrolled(Err(err)) => {
+                self.fido2_busy = false;
+                if err.pin_required {
+                    self.fido2_pin_needed = true;
+                }
+                self.fido2_error = Some(err.message);
+                self.refresh_status();
+            }
+            BgEvent::Fido2Removed(Ok(st)) => {
+                self.fido2_busy = false;
+                self.fido2_error = None;
+                self.status = st;
+                self.show_toast("Security Key Removed", ToastKind::Info);
+            }
+            BgEvent::Fido2Removed(Err(err)) => {
+                self.fido2_busy = false;
+                self.fido2_error = Some(err);
             }
             BgEvent::LoginResult(outcome) => {
                 self.onboarding_busy = false;

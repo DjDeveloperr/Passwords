@@ -27,6 +27,8 @@ fn main() {
     let start_codes = extra.iter().any(|a| a == "--codes");
     let start_light = extra.iter().any(|a| a == "--light");
     let start_new_sheet = extra.iter().any(|a| a == "--new-sheet");
+    let start_settings = extra.iter().any(|a| a == "--settings");
+    let start_locked = extra.iter().any(|a| a == "--locked");
     let start_select: Option<isize> = extra
         .iter()
         .find_map(|a| a.strip_prefix("--select="))
@@ -91,6 +93,13 @@ fn main() {
         if start_new_sheet {
             s.open_new_password_sheet();
         }
+        if start_settings {
+            s.open_settings();
+        }
+        if start_locked {
+            s.screen = Screen::Locked;
+            s.status.locked = true;
+        }
         if let Some(delta) = start_select {
             s.step_selection(delta);
         }
@@ -152,8 +161,11 @@ fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if e.is_command(',') && s.screen == Screen::Vault {
-        s.settings_open = !s.settings_open;
-        s.confirm_signout = false;
+        if s.settings_open {
+            s.close_settings();
+        } else {
+            s.open_settings();
+        }
         return true;
     }
 
@@ -167,8 +179,7 @@ fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.settings_open {
-            s.settings_open = false;
-            s.confirm_signout = false;
+            s.close_settings();
             return true;
         }
         if !s.search.text.is_empty() {
@@ -180,6 +191,11 @@ fn on_key(s: &mut PasswordsApp, e: &KeyEvent, tx: &mut Tx) -> bool {
 
     if tx.text_focused() {
         return false;
+    }
+
+    if s.screen == Screen::Locked && matches!(e.key, Key::Enter) {
+        s.trigger_unlock();
+        return true;
     }
 
     if s.screen == Screen::Vault {

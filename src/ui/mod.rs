@@ -86,7 +86,7 @@ pub fn view(s: &PasswordsApp, cx: &mut Cx<PasswordsApp>) -> El {
     }
 
     if s.settings_open && s.screen == Screen::Vault {
-        root = root.child(onboarding::settings_sheet(s, t));
+        root = root.child(onboarding::settings_sheet(s, h, t));
     }
 
     if s.editor_open && s.screen == Screen::Vault {
