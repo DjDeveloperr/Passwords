@@ -1128,6 +1128,35 @@ pub fn settings_sheet(s: &PasswordsApp, win_h: f32, t: Theme) -> El {
                 .child(label("Auto-Lock", theme::BODY, t.text))
                 .child(lock_pills),
         )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(label("Lock When Unfocused", theme::BODY, t.text))
+                        .child(label(
+                            "Re-lock Passwords when switching away",
+                            theme::CAPTION,
+                            t.text3,
+                        )),
+                )
+                .child(
+                    switch_control(
+                        "set-lock-unfocus",
+                        s.prefs.lock_on_unfocus,
+                        "Lock When Unfocused",
+                        t,
+                    )
+                    .on_press(|s: &mut PasswordsApp| {
+                        s.prefs.lock_on_unfocus = !s.prefs.lock_on_unfocus;
+                        s.prefs_changed();
+                        s.dirty = true;
+                    }),
+                ),
+        )
         .child(divider_subtle(t))
         .child(
             row()

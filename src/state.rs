@@ -27,6 +27,7 @@ use crate::model::{
 
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 const TOAST_TTL: Duration = Duration::from_secs(3);
+const UNLOCK_FOCUS_GRACE: Duration = Duration::from_secs(2);
 
 fn default_true() -> bool {
     true
@@ -42,6 +43,8 @@ pub struct SavedPrefs {
     pub sort: SortMode,
     #[serde(default = "default_true")]
     pub show_favicons: bool,
+    #[serde(default = "default_true")]
+    pub lock_on_unfocus: bool,
     #[serde(default)]
     pub window: Option<(i32, i32, u32, u32, bool)>,
 }
@@ -53,6 +56,7 @@ impl Default for SavedPrefs {
             accent: Accent::Blue,
             sort: SortMode::Alphabetical,
             show_favicons: true,
+            lock_on_unfocus: true,
             window: None,
         }
     }
@@ -131,11 +135,11 @@ pub enum DeleteTarget {
 pub enum BgEvent {
     BootStatus(Result<DaemonStatus, String>),
     StatusRefreshed(Result<DaemonStatus, String>),
-    VaultLoaded(Result<VaultData, VaultLoadError>),
+    VaultLoaded(u64, Result<VaultData, VaultLoadError>),
     TotpRefreshed(u64, Result<Vec<TotpCodeUpdate>, String>),
     SyncFinished(Result<DaemonStatus, String>),
     AuthFinished(Result<AuthSuccessInfo, AuthErrorInfo>),
-    LockFinished(Result<DaemonStatus, String>),
+    LockFinished(u64, Result<DaemonStatus, String>),
     ConfigUpdated(Result<DaemonStatus, String>),
     Fido2Enrolled(Result<DaemonStatus, AuthErrorInfo>),
     Fido2Removed(Result<DaemonStatus, String>),
@@ -191,6 +195,8 @@ pub struct PasswordsApp {
     pub unlock_pin: SecretInput,
     pub unlock_pin_required: bool,
     pub unlock_error: Option<String>,
+    lock_epoch: u64,
+    unlock_grace_until: Option<Instant>,
 
     // Settings sheet
     pub settings_open: bool,
@@ -285,6 +291,8 @@ impl PasswordsApp {
             unlock_pin: SecretInput::default(),
             unlock_pin_required: false,
             unlock_error: None,
+            lock_epoch: 0,
+            unlock_grace_until: None,
             settings_open: false,
             confirm_signout: false,
             fido2_adding: false,
@@ -343,11 +351,22 @@ impl PasswordsApp {
 
     pub fn set_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.focused = focused;
+        if focused {
+            // Compositor focus returned (e.g. after a polkit auth dialog closed);
+            // any subsequent unfocus locks immediately.
+            self.unlock_grace_until = None;
+        } else {
+            self.maybe_lock_on_unfocus();
+        }
         self.set_visible(self.activity.is_visible(), tx);
     }
 
     pub fn set_visible(&mut self, visible: bool, tx: &mut Tx) {
         let was_visible = self.activity.is_visible();
+        if !visible {
+            self.unlock_grace_until = None;
+            self.maybe_lock_on_unfocus();
+        }
         self.activity = match (visible, self.focused) {
             (false, _) => WindowActivity::Hidden,
             (true, true) => WindowActivity::Focused,
@@ -364,6 +383,20 @@ impl PasswordsApp {
             tx.wake_after(Duration::from_millis(16));
         } else {
             self.favicons.trim_for_rest();
+        }
+    }
+
+    fn in_unlock_focus_grace(&self, now: Instant) -> bool {
+        self.unlock_grace_until.is_some_and(|until| now < until)
+    }
+
+    fn maybe_lock_on_unfocus(&mut self) {
+        if self.prefs.lock_on_unfocus
+            && self.screen == Screen::Vault
+            && !self.fido2_busy
+            && !self.in_unlock_focus_grace(Instant::now())
+        {
+            self.lock_now(false);
         }
     }
 
@@ -512,9 +545,10 @@ impl PasswordsApp {
             self.ensure_valid_selection();
             return;
         }
-        self.spawn_bg(|tx| {
+        let epoch = self.lock_epoch;
+        self.spawn_bg(move |tx| {
             let res = daemon::load_vault();
-            let _ = tx.send(BgEvent::VaultLoaded(res));
+            let _ = tx.send(BgEvent::VaultLoaded(epoch, res));
         });
     }
 
@@ -555,18 +589,39 @@ impl PasswordsApp {
     }
 
     pub fn trigger_lock(&mut self) {
+        self.lock_now(true);
+    }
+
+    fn lock_now(&mut self, show_toast: bool) {
+        self.lock_epoch = self.lock_epoch.wrapping_add(1);
+        self.unlock_grace_until = None;
         self.password_revealed = false;
         self.wifi_password_revealed = false;
         self.settings_open = false;
-        if self.mock {
-            self.screen = Screen::Locked;
-            self.status.locked = true;
+        self.confirm_signout = false;
+        self.editor_open = false;
+        self.ed_password.clear();
+        self.ed_error = None;
+        self.delete_target = None;
+        self.delete_error = None;
+        self.selected = None;
+        self.unlock_pin.clear();
+        self.unlock_pin_required = false;
+        self.unlock_error = None;
+        self.clear_vault();
+        self.screen = Screen::Locked;
+        self.status.locked = true;
+        self.dirty = true;
+        if show_toast {
             self.show_toast("Vault Locked", ToastKind::Info);
+        }
+        if self.mock {
             return;
         }
-        self.spawn_bg(|tx| {
+        let epoch = self.lock_epoch;
+        self.spawn_bg(move |tx| {
             let res = daemon::lock_now();
-            let _ = tx.send(BgEvent::LockFinished(res));
+            let _ = tx.send(BgEvent::LockFinished(epoch, res));
         });
     }
 
@@ -618,8 +673,13 @@ impl PasswordsApp {
             self.unlock_pin_required = false;
         }
         if self.mock {
+            let (st, vault) = mock_vault_and_status();
+            self.status = st;
+            self.vault = vault;
+            self.recompute_vault_stats();
             self.screen = Screen::Vault;
             self.status.locked = false;
+            self.ensure_valid_selection();
             self.unlock_pin.clear();
             self.unlock_pin_required = false;
             self.show_toast("Unlocked Passwords", ToastKind::Success);
@@ -1193,6 +1253,21 @@ impl PasswordsApp {
             }
         }
 
+        // If a system auth dialog (polkit/FIDO2) just closed and focus never returned
+        // to Passwords within the grace window, re-lock now.
+        if let Some(until) = self.unlock_grace_until {
+            let now = Instant::now();
+            if self.focused || self.screen != Screen::Vault {
+                self.unlock_grace_until = None;
+            } else if now >= until {
+                self.unlock_grace_until = None;
+                self.maybe_lock_on_unfocus();
+                changed = true;
+            } else {
+                tx.wake_after(until.saturating_duration_since(now));
+            }
+        }
+
         // Expire toast automatically with a single exact wakeup (no 250 ms polling).
         if let Some(t) = &self.toast {
             if Instant::now() >= t.expires_at {
@@ -1289,7 +1364,17 @@ impl PasswordsApp {
                 self.status = st;
             }
             BgEvent::StatusRefreshed(Err(_)) => {}
-            BgEvent::VaultLoaded(Ok(vault)) => {
+            BgEvent::VaultLoaded(epoch, Ok(vault)) => {
+                if epoch != self.lock_epoch {
+                    return;
+                }
+                if self.prefs.lock_on_unfocus
+                    && !self.focused
+                    && !self.in_unlock_focus_grace(Instant::now())
+                {
+                    self.lock_now(false);
+                    return;
+                }
                 self.vault = vault;
                 self.recompute_vault_stats();
                 self.status.locked = false;
@@ -1298,14 +1383,23 @@ impl PasswordsApp {
                 self.ensure_valid_selection();
                 self.request_visible_icons();
             }
-            BgEvent::VaultLoaded(Err(VaultLoadError::AuthRequired(msg))) => {
+            BgEvent::VaultLoaded(epoch, Err(VaultLoadError::AuthRequired(msg))) => {
+                if epoch != self.lock_epoch {
+                    return;
+                }
                 self.unlock_error = if msg.is_empty() { None } else { Some(msg) };
                 self.screen = Screen::Locked;
             }
-            BgEvent::VaultLoaded(Err(VaultLoadError::DaemonUnavailable(e))) => {
+            BgEvent::VaultLoaded(epoch, Err(VaultLoadError::DaemonUnavailable(e))) => {
+                if epoch != self.lock_epoch {
+                    return;
+                }
                 self.screen = Screen::DaemonError(e);
             }
-            BgEvent::VaultLoaded(Err(VaultLoadError::Other(e))) => {
+            BgEvent::VaultLoaded(epoch, Err(VaultLoadError::Other(e))) => {
+                if epoch != self.lock_epoch {
+                    return;
+                }
                 self.show_toast(e, ToastKind::Error);
                 self.screen = Screen::Vault;
             }
@@ -1341,7 +1435,9 @@ impl PasswordsApp {
             BgEvent::SyncFinished(Ok(st)) => {
                 self.syncing = false;
                 self.status = st;
-                self.fetch_vault();
+                if self.screen == Screen::Vault {
+                    self.fetch_vault();
+                }
                 self.show_toast("Synced iCloud Keychain", ToastKind::Success);
             }
             BgEvent::SyncFinished(Err(err)) => {
@@ -1363,6 +1459,10 @@ impl PasswordsApp {
                     _ => "Unlocked Passwords".to_owned(),
                 };
                 self.show_toast(msg, ToastKind::Success);
+                self.lock_epoch = self.lock_epoch.wrapping_add(1);
+                if !self.focused {
+                    self.unlock_grace_until = Some(Instant::now() + UNLOCK_FOCUS_GRACE);
+                }
                 self.fetch_vault();
             }
             BgEvent::AuthFinished(Err(err)) => {
@@ -1374,17 +1474,17 @@ impl PasswordsApp {
                 self.unlock_error = Some(err.message);
                 self.refresh_status();
             }
-            BgEvent::LockFinished(Ok(st)) => {
+            BgEvent::LockFinished(epoch, Ok(st)) => {
+                if epoch != self.lock_epoch {
+                    return;
+                }
                 self.status = st;
-                self.clear_vault();
-                self.selected = None;
-                self.unlock_pin.clear();
-                self.unlock_pin_required = false;
-                self.unlock_error = None;
-                self.screen = Screen::Locked;
-                self.show_toast("Vault Locked", ToastKind::Info);
+                self.status.locked = true;
             }
-            BgEvent::LockFinished(Err(err)) => {
+            BgEvent::LockFinished(epoch, Err(err)) => {
+                if epoch != self.lock_epoch {
+                    return;
+                }
                 self.show_toast(err, ToastKind::Error);
             }
             BgEvent::ConfigUpdated(Ok(st)) => {
@@ -1591,5 +1691,96 @@ mod tests {
         );
         assert!(onboarding_email(&br#"{"apple_id":"12345678"}"#[..]).is_none());
         assert!(onboarding_email(&b"bad json"[..]).is_none());
+    }
+
+    #[test]
+    fn lock_on_unfocus_defaults_true_for_legacy_prefs() {
+        let prefs: SavedPrefs = serde_json::from_str(r#"{"show_favicons":false}"#).unwrap();
+        assert!(prefs.lock_on_unfocus);
+        assert!(!prefs.show_favicons);
+    }
+
+    #[test]
+    fn unfocus_immediately_locks_vault_and_clears_sensitive_ui() {
+        let mut app = PasswordsApp::new(true, SavedPrefs::default(), false);
+        assert_eq!(app.screen, Screen::Vault);
+        assert!(!app.vault.credentials.is_empty());
+        app.password_revealed = true;
+        app.open_new_password_sheet();
+        app.ed_password = TextEdit::new("super-secret");
+
+        app.focused = false;
+        app.maybe_lock_on_unfocus();
+
+        assert_eq!(app.screen, Screen::Locked);
+        assert!(app.status.locked);
+        assert!(app.vault.credentials.is_empty());
+        assert!(app.selected.is_none());
+        assert!(!app.password_revealed);
+        assert!(!app.editor_open);
+        assert!(app.ed_password.text.is_empty());
+    }
+
+    #[test]
+    fn unfocus_respects_setting_and_fido2_enrollment_guard() {
+        let mut app = PasswordsApp::new(
+            true,
+            SavedPrefs {
+                lock_on_unfocus: false,
+                ..Default::default()
+            },
+            false,
+        );
+        app.focused = false;
+        app.maybe_lock_on_unfocus();
+        assert_eq!(app.screen, Screen::Vault);
+
+        app.prefs.lock_on_unfocus = true;
+        app.fido2_busy = true;
+        app.maybe_lock_on_unfocus();
+        assert_eq!(app.screen, Screen::Vault);
+
+        app.fido2_busy = false;
+        app.maybe_lock_on_unfocus();
+        assert_eq!(app.screen, Screen::Locked);
+    }
+
+    #[test]
+    fn stale_vault_loaded_after_unfocus_lock_is_ignored() {
+        let mut app = PasswordsApp::new(true, SavedPrefs::default(), false);
+        let stale_epoch = app.lock_epoch;
+        let (_, vault) = mock_vault_and_status();
+
+        app.focused = false;
+        app.maybe_lock_on_unfocus();
+        assert_eq!(app.screen, Screen::Locked);
+
+        app.handle_bg_event(BgEvent::VaultLoaded(stale_epoch, Ok(vault)));
+        assert_eq!(app.screen, Screen::Locked);
+        assert!(app.vault.credentials.is_empty());
+    }
+
+    #[test]
+    fn polkit_unlock_grace_survives_brief_focus_return_then_locks_on_next_unfocus() {
+        let mut app = PasswordsApp::new(true, SavedPrefs::default(), false);
+        app.lock_now(false);
+        assert_eq!(app.screen, Screen::Locked);
+
+        // Simulate polkit auth dialog holding focus when AuthFinished & VaultLoaded arrive.
+        app.focused = false;
+        app.lock_epoch = app.lock_epoch.wrapping_add(1);
+        app.unlock_grace_until = Some(Instant::now() + UNLOCK_FOCUS_GRACE);
+        let (_, vault) = mock_vault_and_status();
+        app.handle_bg_event(BgEvent::VaultLoaded(app.lock_epoch, Ok(vault)));
+        assert_eq!(app.screen, Screen::Vault);
+
+        // Focus returns to Passwords -> clears grace window.
+        app.focused = true;
+        app.unlock_grace_until = None;
+
+        // Next unfocus locks immediately.
+        app.focused = false;
+        app.maybe_lock_on_unfocus();
+        assert_eq!(app.screen, Screen::Locked);
     }
 }
