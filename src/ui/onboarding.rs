@@ -438,23 +438,23 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
     }
 
     let primary_m = primary_method;
-    inner = inner.child(
-        el().w_full().pt(4.0).child(
-            accent_btn("lock-unlock", Some(primary_icon), primary_label, t)
-                .w_full()
-                .h(38.0)
-                .disabled(s.unlock_busy)
-                .on_press(move |s: &mut PasswordsApp| s.trigger_unlock_with(primary_m)),
-        ),
+    let mut actions = col().w_full().pt(4.0).gap(8.0).child(
+        accent_btn("lock-unlock", Some(primary_icon), primary_label, t)
+            .w_full()
+            .disabled(s.unlock_busy)
+            .on_press(move |s: &mut PasswordsApp| s.trigger_unlock_with(primary_m)),
     );
 
-    // Alternative unlock method buttons
-    let mut alt_buttons = row().w_full().justify_center().gap(8.0);
+    // Alternative unlock method buttons share the same height and full-width alignment.
+    let mut alt_buttons = row().w_full().gap(8.0);
     let mut has_alt = false;
     if touch_ready && primary_method != "touch_id" {
         has_alt = true;
         alt_buttons = alt_buttons.child(
             secondary_btn("lock-alt-tid", Some(&icons::FINGERPRINT), "Touch ID", t)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
                 .disabled(s.unlock_busy)
                 .on_press(|s: &mut PasswordsApp| s.trigger_unlock_with("touch_id")),
         );
@@ -463,6 +463,9 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
         has_alt = true;
         alt_buttons = alt_buttons.child(
             secondary_btn("lock-alt-yk", Some(&icons::SECURITY_KEY), "Security Key", t)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
                 .disabled(s.unlock_busy)
                 .on_press(|s: &mut PasswordsApp| s.trigger_unlock_with("security_key")),
         );
@@ -471,13 +474,17 @@ pub fn lock_view(s: &PasswordsApp, t: Theme) -> El {
         has_alt = true;
         alt_buttons = alt_buttons.child(
             secondary_btn("lock-alt-pw", Some(&icons::LOCK), "System Password", t)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
                 .disabled(s.unlock_busy)
                 .on_press(|s: &mut PasswordsApp| s.trigger_unlock_with("password")),
         );
     }
     if has_alt {
-        inner = inner.child(alt_buttons);
+        actions = actions.child(alt_buttons);
     }
+    inner = inner.child(actions);
 
     if let Some(err) = &s.unlock_error {
         inner = inner.child(

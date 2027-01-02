@@ -206,4 +206,48 @@ mod tests {
         rt.frame(0.6);
         assert!(rt.state.delete_target.is_none());
     }
+
+    #[test]
+    fn lock_screen_buttons_match_width_and_height() {
+        let mut app = PasswordsApp::new(
+            true,
+            SavedPrefs {
+                show_favicons: false,
+                ..Default::default()
+            },
+            false,
+        );
+        app.screen = Screen::Locked;
+        app.status.locked = true;
+        app.status.security_key_enabled = true;
+        app.status.allow_password_fallback = true;
+        app.status.security_keys.push(crate::model::SecurityKeyInfo {
+            id: "k1".into(),
+            label: "YubiKey 5".into(),
+            ..Default::default()
+        });
+        let mut rt = Runtime::new(app, view, (1180., 740.), Env::new(false, 1.));
+        rt.frame(0.);
+        let els = rt.elements();
+        let primary = els
+            .iter()
+            .find(|e| e.path.ends_with("/lock-unlock") || e.path == "lock-unlock")
+            .expect("primary unlock button");
+        let alt = els
+            .iter()
+            .find(|e| e.path.ends_with("/lock-alt-pw") || e.path == "lock-alt-pw")
+            .expect("system password button");
+        assert!(
+            (primary.rect[2] - alt.rect[2]).abs() < 0.5,
+            "width mismatch: primary={} alt={}",
+            primary.rect[2],
+            alt.rect[2]
+        );
+        assert!(
+            (primary.rect[3] - alt.rect[3]).abs() < 0.5,
+            "height mismatch: primary={} alt={}",
+            primary.rect[3],
+            alt.rect[3]
+        );
+    }
 }
